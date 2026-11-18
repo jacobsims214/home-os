@@ -12,6 +12,7 @@ import (
 	"home-os/api/internal/config"
 	"home-os/api/internal/search"
 	"home-os/api/internal/searchrecon"
+	"home-os/searchindex"
 )
 
 // reindex rebuilds the household_search Typesense collection from Postgres.
@@ -76,6 +77,48 @@ func main() {
 	if err != nil {
 		log.Fatalf("index from postgres: %v", err)
 	}
-	fmt.Printf("Indexed %d documents across %d households (took %s)\n",
-		stats.Indexed, stats.Households, time.Since(start).Round(time.Millisecond))
+	// The queued rows: 075's triggers record every write to an indexed table,
+	// whichever caller made it, so a record written through the MCP or CalDAV
+	// is drained here as well as swept by Reconcile above. The two agree
+	// because they share one builder; draining is the prompt path for an
+	// index that would otherwise wait a sweep interval. Re-running is
+	// harmless: the builder is deterministic.
+	queued := 0
+	for _, typ := range searchindex.Types() {
+		if err := drainType(ctx, pool, sc, typ); err != nil {
+			log.Printf("skip %s: %v", typ, err)
+			continue
+		}
+		queued++
+	}
+
+	// Files come from Reconcile too (048's document metadata, built by the
+	// same builder the file handler uses on upload/PATCH); the OCR text
+	// stays in the worker's files collection. Nothing is indexed twice.
+	fmt.Printf("Indexed %d documents across %d households (took %s); drained %d queued types\n",
+		stats.Indexed, stats.Households, time.Since(start).Round(time.Millisecond), queued)
+}
+
+// drainType writes the documents of every row of one entity type through the
+// shared builder. It exists so cmd/reindex has no per-type document knowledge:
+// the builder list in packages/searchindex is the only list.
+func drainType(ctx context.Context, pool *pgxpool.Pool, sc *search.Client, typ string) error {
+	ids, err := searchindex.IDs(ctx, pool, typ)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		doc, found, err := searchindex.Build(ctx, pool, typ, id)
+		if err != nil {
+			log.Printf("ERR %s/%s: %v", typ, id, err)
+			continue
+		}
+		if !found {
+			continue
+		}
+		if err := sc.IndexDocument(ctx, search.SearchDocument(*doc)); err != nil {
+			log.Printf("ERR %s/%s: %v", typ, id, err)
+		}
+	}
+	return nil
 }
