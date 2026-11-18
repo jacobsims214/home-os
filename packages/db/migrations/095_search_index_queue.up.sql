@@ -1,4 +1,4 @@
--- 075_search_index_queue.up.sql (#5314)
+-- 095_search_index_queue.up.sql (#5314)
 --
 -- Every write that should be searchable must reach Typesense, whichever
 -- caller made it. It did not: indexing lived inside the API's HTTP handlers

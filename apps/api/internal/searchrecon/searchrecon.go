@@ -37,6 +37,7 @@ import (
 	"home-os/api/internal/guides"
 	"home-os/api/internal/kb"
 	"home-os/api/internal/search"
+	"home-os/searchindex"
 )
 
 // entityTypeEvent is the household_search entity_type of a calendar event.
@@ -454,12 +455,24 @@ func fileDocuments(ctx context.Context, pool *pgxpool.Pool, householdID string) 
 	return out, nil
 }
 
-// guideDocuments uses the guides package's own document builder, so a guide's
-// summary still leads its body (the embedding model only reads the start).
+// guideDocuments uses the shared document builder in packages/searchindex, so
+// a guide's summary still leads its body (the embedding model only reads the
+// start) and the reconciler writes the same document the queue's drain does.
+// guides.Document used to live in the guides package; #5314 moved it here as
+// the one guide builder, so this is the only caller to update.
 func guideDocuments(ctx context.Context, pool *pgxpool.Pool, householdID string) ([]search.SearchDocument, error) {
 	var out []search.SearchDocument
 	err := guides.NewRepo(pool).AllInHousehold(ctx, householdID, func(g *guides.Guide) error {
-		out = append(out, guides.Document(g))
+		doc, found, err := searchindex.Build(ctx, pool, guides.EntityType, g.ID.String())
+		if err != nil {
+			return err
+		}
+		if !found {
+			// The row went away between the list and the build: the sweep prunes
+			// it, exactly as it would any document whose row is gone.
+			return nil
+		}
+		out = append(out, search.SearchDocument(*doc))
 		return nil
 	})
 	if err != nil {

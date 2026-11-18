@@ -1,4 +1,4 @@
--- 075_search_index_queue.down.sql (#5314)
+-- 095_search_index_queue.down.sql (#5314)
 --
 -- Drops the queue and the triggers that fill it. Indexing goes back to
 -- living in the API handlers, which is what the code did before the ticket.

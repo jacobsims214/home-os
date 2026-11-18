@@ -135,7 +135,7 @@ func TestMCPWrittenNoteIsIndexed(t *testing.T) {
 		t.Fatalf("insert note (the MCP write path): %v", err)
 	}
 
-	// The trigger queued it: this is the whole fix. Before migration 075
+	// The trigger queued it: this is the whole fix. Before migration 095
 	// nothing at all happened for a write like this.
 	var queued int
 	if err := pool.QueryRow(context.Background(),
@@ -226,7 +226,7 @@ func TestUpdateAndDeleteThroughTheQueue(t *testing.T) {
 }
 
 // TestBuildersCoverEveryQueuedType guards the two lists that must agree: the
-// entity types migration 075 puts a trigger on, and the types this package can
+// entity types migration 095 puts a trigger on, and the types this package can
 // build a document for. A type queued with no builder would sit in the queue
 // until it was parked, so a new indexed table has to be added in both places.
 func TestBuildersCoverEveryQueuedType(t *testing.T) {
@@ -254,11 +254,11 @@ func TestBuildersCoverEveryQueuedType(t *testing.T) {
 		}
 		seen++
 		if !have[typ] {
-			t.Errorf("migration 075 queues %q but packages/searchindex has no document builder for it", typ)
+			t.Errorf("migration 095 queues %q but packages/searchindex has no document builder for it", typ)
 		}
 	}
 	if seen == 0 {
-		t.Fatal("no search_index triggers found: run migrations (075) before this test")
+		t.Fatal("no search_index triggers found: run migrations (095) before this test")
 	}
 }
 

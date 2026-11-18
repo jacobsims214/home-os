@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -78,6 +79,7 @@ func main() {
 	// created_at/updated_at as "now", which sorted every result by reindex time
 	// instead of by when the thing actually changed. Build reads the real
 	// columns, so a rebuilt index is identical to the one the queue writes.
+	start := time.Now()
 	total := 0
 	for _, typ := range searchindex.Types() {
 		ids, err := searchindex.IDs(ctx, pool, typ)
@@ -105,6 +107,6 @@ func main() {
 	// Files come from Reconcile too (048's document metadata, built by the
 	// same builder the file handler uses on upload/PATCH); the OCR text stays
 	// in the worker's files collection. Nothing is indexed twice.
-	fmt.Printf("Indexed %d documents across %d households (took %s)\n",
-		stats.Indexed, stats.Households, time.Since(start).Round(time.Millisecond))
+	fmt.Printf("Indexed %d documents (took %s)\n",
+		total, time.Since(start).Round(time.Millisecond))
 }

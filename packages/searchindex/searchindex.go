@@ -1,4 +1,4 @@
-// Package searchindex drains search_index_queue (migration 075): the rows
+// Package searchindex drains search_index_queue (migration 095): the rows
 // whose household_search document must be written or removed.
 //
 // # Why this exists (#5314)
@@ -12,7 +12,7 @@
 //
 // Copying the index call into every MCP tool would have fixed search and left
 // the class of bug: two copies of one rule, drifting. Instead a trigger on
-// each indexed table (migration 075) queues the row, so the queue is filled
+// each indexed table (migration 095) queues the row, so the queue is filled
 // by every writer — API handler, MCP tool, psql, a future import — and this
 // package is the only code that talks to Typesense for household_search.
 //
@@ -136,7 +136,7 @@ type queueRow struct {
 // the two, the queue row is gone and one document is missing until that row
 // is written again — the trade a queue drained by an at-least-once worker
 // always makes. It is the right way round here: a row left in the queue would
-// be retried by every replica forever, and the backfill (migration 076) plus
+// be retried by every replica forever, and the backfill (migration 096) plus
 // cmd/reindex both rebuild a missed document.
 func (w *Worker) Sweep(ctx context.Context) (int, error) {
 	if w.idx == nil {
@@ -276,7 +276,7 @@ type builder struct{ sql string }
 // queries maps entity_type to the query that builds its document. A type
 // missing here cannot be indexed: the queue's trigger arguments and this map
 // are the two lists that must agree, and the test in this package fails if
-// migration 075 queues a type this map does not know.
+// migration 095 queues a type this map does not know.
 //
 // title and body follow what the handlers indexed before this change, so
 // existing documents keep the same text and the same relevance.
@@ -426,7 +426,7 @@ func IDs(ctx context.Context, pool *pgxpool.Pool, entityType string) ([]string, 
 }
 
 // Types returns the entity types this package can build documents for. The
-// test that reads migration 075 uses it to prove the trigger list and the
+// test that reads migration 095 uses it to prove the trigger list and the
 // builder list agree.
 func Types() []string {
 	out := make([]string, 0, len(queries))

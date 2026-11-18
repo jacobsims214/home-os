@@ -1,7 +1,7 @@
--- 076_search_index_backfill.up.sql (#5314)
+-- 096_search_index_backfill.up.sql (#5314)
 --
 -- Backfill for the rows that were never indexed because they were written
--- through the MCP tool layer (or before 075 existed).
+-- through the MCP tool layer (or before 095 existed).
 --
 -- #5298 measured the gap on the demo household: household_search held 1
 -- document against 5 bills, 60 calendar events, 16 notes and 5 people in
