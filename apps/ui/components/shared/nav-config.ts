@@ -33,6 +33,7 @@
 import type { Icon } from "@tabler/icons-react";
 import {
   IconAddressBook,
+  IconBell,
   IconBook,
   IconBox,
   IconBuildingEstate,
@@ -85,6 +86,7 @@ export type NavSectionId =
   | "calendar"
   | "meals"
   | "lists"
+  | "notifications"
   | "documents"
   | "people"
   | "properties"
@@ -168,6 +170,34 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     icon: IconChecklist,
     group: "main",
     roles: SITTERS,
+  },
+  {
+    // #5723: NOTIFICATIONS IS A REAL PAGE (/dashboard/notifications) — the one
+    // destination the agent could describe and the phone could not open.
+    // `notification_find` served 16 unread of 22 while /dashboard/notifications
+    // rendered "404 Page not found" and no nav surface linked anywhere: the
+    // assistant said "here is your queue" and the person tapped and found
+    // nothing. That is the worst failure mode this product has (R4 D1/P1), so
+    // the page is a section, not a dead href.
+    //
+    // It sits in the MAIN group right after Lists, above the Household tiles:
+    // a notice (a bill due, upkeep due, a calendar alarm, someone changing what
+    // you added) is what the family comes to the app FOR, not a thing about the
+    // house. The header bell, the More sheet's Notifications row and this page
+    // all open or render the SAME panel off the one ["notifications"] query, so
+    // the count cannot disagree between them.
+    //
+    // Roles: the page renders NotificationsPanel, whose GET
+    // /api/v1/notifications is ResNotifications = rolesEveryone in
+    // apps/api/internal/auth/roles.go (every role reads its own rows; a
+    // housesitter and a vendor get their own visibility slice, never another
+    // member's). No `roles`, like Today.
+    id: "notifications",
+    label: "Notifications",
+    href: "/dashboard/notifications",
+    icon: IconBell,
+    group: "main",
+    matches: ["/dashboard/notifications"],
   },
   {
     // #4569: the household's paperwork (the documents hub). READERS is the
@@ -347,6 +377,9 @@ const ROUTE_TITLES: ReadonlyArray<[prefix: string, title: string]> = [
   // a single document keeps "Documents", like a recipe keeps "Recipes".
   ["/dashboard/documents", "Documents"],
   ["/dashboard/search", "Search"],
+  // #5723: the Notifications page keeps the bell's own word, so the header h1
+  // and the bell's accessible name say the same thing on every breakpoint.
+  ["/dashboard/notifications", "Notifications"],
   // "See all" behind Today's Family activity panel (#4577). It is not a nav
   // section of its own — the header still reads "Family activity", and the tab
   // bar keeps Today current (activeSection falls back to Today for it).

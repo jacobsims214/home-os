@@ -113,7 +113,7 @@ export default function NotificationsSurface({
         <Popover.Dropdown role="dialog" aria-label="Notifications" data-testid="notifications-popover">
           <div className={classes.popoverBody}>
             {/* The popover has no Drawer header, so the panel renders its h2. */}
-            <NotificationsPanel now={now} onNavigate={onClose} heading />
+            <NotificationsPanel now={now} onNavigate={onClose} heading linkToPage />
           </div>
         </Popover.Dropdown>
       </Popover>
@@ -148,7 +148,7 @@ export default function NotificationsSurface({
         <span className={classes.handle} aria-hidden />
         {/* The Drawer header is the dialog's h2, so the panel doesn't repeat it. */}
         <div className={classes.sheetPanel}>
-          <NotificationsPanel now={now} onNavigate={onClose} heading={false} />
+          <NotificationsPanel now={now} onNavigate={onClose} heading={false} linkToPage />
         </div>
       </Drawer>
     </>
