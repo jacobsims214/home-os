@@ -40,9 +40,15 @@ import urllib.request
 DEFAULT_ENDPOINT = os.environ.get("OLLAMA_ENDPOINT", "http://localhost:11434")
 
 
-def load_tools(path, with_schema):
+def load_tools(path, with_schema, only=None):
     with open(path) as f:
         tools = json.load(f)
+    if only:
+        wanted = {n.strip() for n in only.split(",") if n.strip()}
+        missing = wanted - {t["name"] for t in tools}
+        if missing:
+            raise SystemExit(f"--only names tools that are not in {path}: {sorted(missing)}")
+        tools = [t for t in tools if t["name"] in wanted]
     out = []
     for t in tools:
         line = f"- {t['name']}: {t.get('description', '')}"
@@ -103,11 +109,14 @@ def main():
     ap.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
     ap.add_argument("--persona", default="You are the family's assistant in Home OS.")
     ap.add_argument("--schema", action="store_true", help="include input schemas in the prompt")
+    ap.add_argument("--only", default="",
+                    help="comma-separated tool names to offer the model; the cheap form of the replay "
+                         "when the box is too loaded to process all 95")
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--runs", type=int, default=1)
     args = ap.parse_args()
 
-    tools, names = load_tools(args.tools, args.schema)
+    tools, names = load_tools(args.tools, args.schema, args.only)
     prompt = build_prompt(tools, args.intent, args.persona)
     picks = []
     for i in range(args.runs):
