@@ -79,7 +79,7 @@ def ask(endpoint, model, prompt, temperature):
         data=body,
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with urllib.request.urlopen(req, timeout=300) as resp:
         return json.load(resp).get("response", "")
 
 
