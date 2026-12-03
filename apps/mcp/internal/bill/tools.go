@@ -24,6 +24,7 @@ import (
 	"home-os/mcp/internal/auth"
 	"home-os/mcp/internal/respond"
 	"home-os/mcp/internal/server"
+	"home-os/mcp/internal/sqlutil"
 )
 
 // Pagination limits shared by every catalog find tool.
@@ -428,7 +429,7 @@ func NewBillFindTool(pool *pgxpool.Pool) (string, mcp.Tool, func(ctx context.Con
 		mcp.WithDescription("List or search bills with amount, frequency and next due date. Use due_within_days for \"what's due soon?\". " +
 			"Bills live here, not on the calendar."),
 		mcp.WithString("id", mcp.Description("A bill_id (UUID) to get exactly that bill")),
-		mcp.WithString("query", mcp.Description("Text in the name, category or notes, e.g. electric")),
+		mcp.WithString("query", mcp.Description("Words in name/category/notes; every word must match, any order")),
 		mcp.WithString("category", mcp.Description("Exact category, any case, e.g. Utilities")),
 		mcp.WithNumber("due_within_days",
 			mcp.Description("Only bills next due within this many days; 0 = today, e.g. 7"),
@@ -459,12 +460,21 @@ func NewBillFindTool(pool *pgxpool.Pool) (string, mcp.Tool, func(ctx context.Con
 			return respond.Failed("find bills", err), nil
 		}
 
+		// The query is every word required, not one substring: "School Tax"
+		// must find "School district property tax". Each pattern already has
+		// its % and _ escaped (sqlutil.EveryWordPatterns), so they stay
+		// literal; the words may appear anywhere in the name, category or
+		// notes, in any order, any case.
 		rows, err := pool.Query(ctx,
 			`SELECT `+billColumns+`
 			 FROM bills
 			 WHERE household_id = $1
 			   AND ($2::uuid IS NULL OR id = $2)
-			   AND ($3 = '' OR name ILIKE '%' || $3 || '%' OR category ILIKE '%' || $3 || '%' OR notes ILIKE '%' || $3 || '%')
+			   -- coalesce: no query arg is NULL, and cardinality(NULL) is NULL,
+			   -- which would make the whole AND NULL and return no bills at all.
+			   AND (coalesce(cardinality($3::text[]), 0) = 0
+			        OR (SELECT bool_and(concat_ws(' ', name, category, notes) ILIKE p ESCAPE '\')
+			              FROM unnest($3::text[]) AS p))
 			   AND ($4 = '' OR lower(category) = lower($4))
 			   AND ($5::boolean IS NULL OR COALESCE(is_autopay, false) = $5)
 			   AND ($6::uuid IS NULL OR property_id = $6)
@@ -473,7 +483,7 @@ func NewBillFindTool(pool *pgxpool.Pool) (string, mcp.Tool, func(ctx context.Con
 			   AND ($9 = '' OR ($9 = 'property' AND property_id IS NOT NULL)
 			        OR ($9 = 'vehicle' AND vehicle_id IS NOT NULL) OR ($9 = 'asset' AND asset_id IS NOT NULL))
 			   AND ($10 = '' OR frequency = $10)`,
-			claims.HouseholdID, in.id, escapeLike(in.query), in.category, in.autopay,
+			claims.HouseholdID, in.id, sqlutil.EveryWordPatterns(in.query), in.category, in.autopay,
 			in.propertyID, in.vehicleID, in.assetID, in.subjectKind, in.frequency,
 		)
 		if err != nil {
@@ -666,11 +676,6 @@ func parseFindInput(args map[string]any) (findInput, error) {
 		in.offset = off
 	}
 	return in, nil
-}
-
-// escapeLike escapes ILIKE wildcards so query matches literally.
-func escapeLike(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 // argError is a bad argument: which field, what is wrong, how to fix it.
