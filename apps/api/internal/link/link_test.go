@@ -164,6 +164,9 @@ func TestCreateLink_Duplicate(t *testing.T) {
 	fixtures := setupFixtures(ctx, t, pool)
 	repo := NewRepo(pool)
 
+	// link_type 'url' requires a non-blank url
+	// (document_links_link_target_check, migration 079).
+	duplicateURL := "https://example.com/dup-doc-1"
 	link := &Link{
 		EntityType:  "asset",
 		EntityID:    fixtures.EntityID,
@@ -171,6 +174,7 @@ func TestCreateLink_Duplicate(t *testing.T) {
 		LinkType:    "url",
 		LinkID:      "dup-doc-1",
 		Title:       "Original",
+		URL:         &duplicateURL,
 	}
 
 	// First creation should succeed.
@@ -205,6 +209,7 @@ func TestGetLinks_ByEntity(t *testing.T) {
 			LinkType:    lt,
 			LinkID:      fmt.Sprintf("list-test-%s", lt),
 			Title:       fmt.Sprintf("Link %s", lt),
+			URL:         strPtr(fmt.Sprintf("https://example.com/list-test-%s", lt)),
 		})
 		require.NoError(t, err)
 	}
@@ -250,6 +255,7 @@ func TestGetLinks_FiltersByEntityType(t *testing.T) {
 		LinkType:    "url",
 		LinkID:      "doc-1",
 		Title:       "Asset link",
+		URL:         strPtr("https://example.com/doc-1"),
 	})
 	require.NoError(t, err)
 
@@ -260,6 +266,7 @@ func TestGetLinks_FiltersByEntityType(t *testing.T) {
 		LinkType:    "url",
 		LinkID:      "doc-2",
 		Title:       "Other entity link",
+		URL:         strPtr("https://example.com/doc-2"),
 	})
 	require.NoError(t, err)
 
@@ -308,6 +315,7 @@ func TestDeleteLink(t *testing.T) {
 		LinkType:    "url",
 		LinkID:      "delete-me",
 		Title:       "To be deleted",
+		URL:         strPtr("https://example.com/delete-me"),
 	})
 	require.NoError(t, err)
 
@@ -385,6 +393,10 @@ func TestGetLink_NotFound(t *testing.T) {
 	assert.Nil(t, got, "GetLink on missing ID should return nil")
 }
 
+// TestCreateLink_WithNilURL: a link with no url is real and useful — a 'file'
+// link's target is link_id (the file row), and its url stays nil. (A 'url'
+// link cannot have a nil url; document_links_link_target_check, migration 079,
+// requires one, which TestCreateLink_URLRequiresUrl pins.)
 func TestCreateLink_WithNilURL(t *testing.T) {
 	pool := testDB(t)
 	ctx := context.Background()
@@ -395,12 +407,22 @@ func TestCreateLink_WithNilURL(t *testing.T) {
 	fixtures := setupFixtures(ctx, t, pool)
 	repo := NewRepo(pool)
 
+	// A file link points at a row of the same family (enforce_entity_owner,
+	// migration 038), so seed one.
+	var fileID string
+	require.NoError(t, pool.QueryRow(ctx,
+		`WITH b AS (INSERT INTO file_blobs (data, size) VALUES ('x', 1) RETURNING id)
+		 INSERT INTO files (household_id, blob_id, name, size, entity_type, entity_id)
+		 SELECT $1, b.id, 'receipt-2024-01.pdf', 1, 'household', $1 FROM b RETURNING id`,
+		fixtures.HouseholdID,
+	).Scan(&fileID))
+
 	link := &Link{
 		EntityType:  "bill",
 		EntityID:    fixtures.EntityID,
 		HouseholdID: fixtures.HouseholdID,
-		LinkType:    "url",
-		LinkID:      "receipt-2024-01.pdf",
+		LinkType:    "file",
+		LinkID:      fileID,
 		Title:       "January receipt",
 		URL:         nil,
 	}
