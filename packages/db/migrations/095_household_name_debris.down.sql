@@ -17,7 +17,7 @@
 --     renames it left in place (their ids were never recorded, so it counts
 --     what would be reported now).
 --
---   * the three functions and person_ref_colon_words() are dropped, and
+--   * every 095 function is dropped, and
 --     superseded_reason goes back to 073's two values. Any row still holding
 --     'stranger_name' would violate the restored CHECK, so the un-retire above
 --     runs first: after this down migration no row carries that reason.
@@ -50,13 +50,15 @@ UPDATE calendars cal SET ctag = gen_random_uuid()::text, updated_at = NOW()
 -- ---------------------------------------------------------------------------
 
 DROP FUNCTION IF EXISTS repair_household_name_debris(UUID);
+DROP FUNCTION IF EXISTS scrub_names_from_text(TEXT, TEXT[]);
+DROP FUNCTION IF EXISTS person_text_mentions(TEXT, TEXT);
+DROP FUNCTION IF EXISTS household_stray_names(UUID);
 DROP FUNCTION IF EXISTS strip_person_ref(TEXT, TEXT);
 DROP FUNCTION IF EXISTS household_stray_person_refs(UUID);
 DROP FUNCTION IF EXISTS household_people_names(UUID);
 DROP FUNCTION IF EXISTS household_known_names(UUID);
 DROP FUNCTION IF EXISTS person_name_refs(TEXT);
-DROP FUNCTION IF EXISTS person_ref_relation_words();
-DROP FUNCTION IF EXISTS person_ref_colon_words();
+DROP FUNCTION IF EXISTS person_ref_stop_words();
 
 -- ---------------------------------------------------------------------------
 -- C. superseded_reason goes back to 073's two values

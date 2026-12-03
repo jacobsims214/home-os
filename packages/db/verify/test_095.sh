@@ -116,6 +116,17 @@ ev c0000000-0000-0000-0000-00000000000f kim-piano     'Piano recital' 'Recital f
 ev c0000000-0000-0000-0000-00000000000f hvac          'Change HVAC filter' 'Every 90 days'
 ev c0000000-0000-0000-0000-00000000000f thanks        'Thanksgiving prep grocery run' ''
 
+# --- tier-2 debris: the name is established by a label elsewhere, and this
+#     row only carries it in PROSE (the three real production rows) ---
+ev c0000000-0000-0000-0000-00000000000f pickup-kids 'Jacob: picks up the kids (Amber has a late meeting)' 'Amber has a late meeting — Jacob handles school/preschool pickup for Ava, Liam, and Nora. (Pickup time is a guess — adjust if dismissal is different.)'
+ev c0000000-0000-0000-0000-00000000000f thanks-run  'Thanksgiving prep grocery run (Jacob)' 'Jacob is taking the kids (Ava, Liam, Nora) on the Thanksgiving prep grocery run.'
+ev c0000000-0000-0000-0000-00000000000f nudge-nora2 'Nudge: pay Riverside Pediatrics bill' 'Reminder to pay the $35 Riverside Pediatrics bill (Nora well visit copay) by its 12/10 due date.'
+
+# --- common-noun titles that capitalise a word: must NEVER be debris ---
+ev c0000000-0000-0000-0000-00000000000f school-out    'School'"'"'s out (no school) — Thanksgiving week' ''
+ev c0000000-0000-0000-0000-00000000000f christmas     'Christmas: tree + lights' ''
+ev c0000000-0000-0000-0000-00000000000f parents-eve   'Parents'"'"' evening out' ''
+
 # --- the bill and the document ---
 qq "INSERT INTO bills (household_id,name,amount,frequency,due_day) VALUES
      ('$H','Pediatrician copay',35.00,'monthly',10);" || fail "seed bill"
@@ -156,6 +167,11 @@ same "the legitimate rows exist and are live (they must survive the repair)" \
   "SELECT count(*) FROM calendar_objects co JOIN calendars c ON c.id=co.calendar_id
     WHERE c.household_id='$H' AND co.superseded_at IS NULL AND co.uid IN
       ('parents-visit','jacob-pickup','maya-soccer','vet-biscuit','grandma','kim-piano','hvac','thanks')" "8"
+same "3 live rows carry the names only in PROSE (tier-2 candidates, plain SQL)" \
+  "SELECT count(*) FROM calendar_objects co JOIN calendars c ON c.id = co.calendar_id
+    WHERE c.household_id = '$H' AND co.superseded_at IS NULL
+      AND calendar_event_label(co.ical_data, co.ical_raw) !~ '\\y(Liam|Ava|Nora)\\y'
+      AND (co.ical_data::jsonb ->> 'description') ~ '\\y(Liam|Ava|Nora)\\y'" "3"
 
 echo "=== 3. UP: the repair ==="
 out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/095_household_name_debris.up.sql" 2>&1)
@@ -173,6 +189,8 @@ same "11 debris rows are superseded, all with reason stranger_name (Grandma's bi
   "SELECT count(*) FROM calendar_objects WHERE superseded_reason='stranger_name'" "11"
 same "the relation row survives: a relative by relation is not debris" \
   "SELECT count(*) FROM calendar_objects WHERE uid='grandma' AND superseded_at IS NULL" "1"
+same "common-noun titles are not names: School's out / Christmas: / Parents' evening" \
+  "SELECT count(*) FROM calendar_objects WHERE uid IN ('school-out','christmas','parents-eve') AND superseded_at IS NULL" "3"
 same "a name in a DESCRIPTION is not a reference: the recital row survives" \
   "SELECT count(*) FROM calendar_objects WHERE uid='kim-piano' AND superseded_at IS NULL" "1"
 same "the Nudge row stays live: its TITLE names nobody (the name was in its description)" \
@@ -205,6 +223,39 @@ same "the scanned body text is NOT rewritten (a rename is not an OCR edit)" \
 echo "=== 3c. BILLS: name renamed, money and dates untouched ==="
 same "the bill keeps its amount and due day" \
   "SELECT name || '|' || amount || '|' || due_day FROM bills WHERE household_id='$H'" "Pediatrician copay|35.00|10"
+
+echo "=== 3d. TIER 2: prose debris is scrubbed, the rows survive ==="
+echo "    the three descriptions after the repair:"
+q "SELECT calendar_event_label(ical_data,ical_raw) || '  ||  ' || COALESCE(ical_data::jsonb->>'description','(none)')
+     FROM calendar_objects WHERE uid IN ('pickup-kids','thanks-run','nudge-nora2') ORDER BY 1" | sed 's/^/      /'
+same "all three rows are still LIVE (a description does not retire a real family row)" \
+  "SELECT count(*) FROM calendar_objects WHERE uid IN ('pickup-kids','thanks-run','nudge-nora2') AND superseded_at IS NULL" "3"
+same "none of the three descriptions names a debris child any more" \
+  "SELECT count(*) FROM calendar_objects WHERE uid IN ('pickup-kids','thanks-run','nudge-nora2')
+     AND (ical_data::jsonb ->> 'description') ~ '\\y(Liam|Ava|Nora)\\y'" "0"
+same "a names-only list became 'the kids' and the sentence still reads" \
+  "SELECT ical_data::jsonb ->> 'description' FROM calendar_objects WHERE uid='thanks-run'" \
+  "Jacob is taking the kids on the Thanksgiving prep grocery run."
+same "the names-only parenthetical went whole; the rest of the sentence survives" \
+  "SELECT ical_data::jsonb ->> 'description' FROM calendar_objects WHERE uid='pickup-kids'" \
+  "Amber has a late meeting — Jacob handles school/preschool pickup for the kids. (Pickup time is a guess — adjust if dismissal is different.)"
+same "a parenthetical with a real subject keeps it" \
+  "SELECT ical_data::jsonb ->> 'description' FROM calendar_objects WHERE uid='nudge-nora2'" \
+  "Reminder to pay the \$35 Riverside Pediatrics bill (well visit copay) by its 12/10 due date."
+same "tier 2 finds nothing once the prose is scrubbed" \
+  "SELECT count(*) FROM household_stray_person_refs('$H') WHERE where_='text'" "0"
+same "…but the established names are still known (the retired rows are the record)" \
+  "SELECT count(*) FROM unnest(household_stray_names('$H')) AS n(x) WHERE n.x IN ('Ava','Liam','Nora')" "3"
+qq "INSERT INTO calendar_objects (calendar_id,uid,ical_data,etag)
+    VALUES ('c0000000-0000-0000-0000-00000000000f','prose-again',
+            json_build_object('title','Grocery run','description','Taking Nora to the store')::text,'e8');" || fail "inject prose debris"
+same "a live row that starts naming an established child in prose is caught" \
+  "SELECT count(*) FROM household_stray_person_refs('$H') WHERE where_='text'" "1"
+same "…and named as tier-2 prose" \
+  "SELECT surface || ':' || ref || ':' || where_ FROM household_stray_person_refs('$H') WHERE where_='text'" "calendar:Nora:text"
+qq "DELETE FROM calendar_objects WHERE uid='prose-again';" || fail "clear prose debris"
+same "and after clearing it, the check is empty again" \
+  "SELECT count(*) FROM household_stray_person_refs('$H')" "0"
 
 echo "=== 4. ACCEPTANCE: THE CHECK IS EMPTY ==="
 same "household_stray_person_refs() finds nothing" \
@@ -243,7 +294,7 @@ same "all 11 retired rows are live again" \
 same "each un-retirement wrote a calendar_changes 'create'" \
   "SELECT count(*) FROM calendar_changes WHERE action='create'" "11"
 same "the down migration left no 095 function behind" \
-  "SELECT count(*) FROM pg_proc WHERE proname IN ('strip_person_ref','person_ref_relation_words','person_ref_colon_words','household_known_names','household_people_names')" "0"
+  "SELECT count(*) FROM pg_proc WHERE proname IN ('strip_person_ref','person_ref_stop_words','household_known_names','household_people_names','scrub_names_from_text','household_stray_names','person_text_mentions')" "0"
 out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/095_household_name_debris.down.sql" 2>&1)
 [ $? -eq 0 ] || fail "095 down twice"
 echo "    down twice OK"
@@ -272,6 +323,12 @@ same "person_name_refs('Statement 11/10/2026 - Nora Sims (well visit)')" \
 same "person_name_refs('Jacob: picks up the kids')" "SELECT array_to_string(person_name_refs('Jacob: picks up the kids'),',')" "Jacob"
 same "person_name_refs('Nudge: pay ...') - a wrapping word is not a name" \
   "SELECT array_to_string(person_name_refs('Nudge: pay Riverside Pediatrics \$35 bill (due 12/10)'),',')" ""
+same "person_name_refs('School''s out (no school)') - a common noun is not a name" \
+  "SELECT coalesce(array_to_string(person_name_refs('School''s out (no school)'),','),'')" ""
+same "person_name_refs('School district property tax due') - no reference" \
+  "SELECT coalesce(array_to_string(person_name_refs('School district property tax due'),','),'')" ""
+same "person_name_refs('Grandma''s birthday') - a relation is not a name" \
+  "SELECT coalesce(array_to_string(person_name_refs('Grandma''s birthday'),','),'')" ""
 same "person_name_refs('Change HVAC filter') - no reference at all" \
   "SELECT coalesce(array_to_string(person_name_refs('Change HVAC filter'),','),'')" ""
 

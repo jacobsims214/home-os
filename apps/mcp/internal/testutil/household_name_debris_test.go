@@ -82,6 +82,9 @@ func strayFamily(t *testing.T, pool *pgxpool.Pool) (household uuid.UUID) {
 	event(family, "vet-biscuit", "Pay vet bill — Biscuit ($82.50, Riverside Animal Hospital)", "")
 	event(family, "recital", "Piano recital", "Recital for Maya at Mrs. Kim's studio")
 	event(family, "hvac", "Change HVAC filter", "Every 90 days")
+	// Tier 2: the label names nobody, the PROSE names an established stray.
+	event(family, "thanks-run", "Thanksgiving prep grocery run (Jacob)",
+		"Jacob is taking the kids (Ava, Liam, Nora) on the Thanksgiving prep grocery run.")
 
 	mustExec(t, pool, `INSERT INTO bills (household_id,name,amount,frequency,due_day)
 	                   VALUES ($1,'Pediatrician copay',35.00,'monthly',10)`, household)
@@ -125,13 +128,29 @@ func TestHouseholdNameDebris095(t *testing.T) {
 
 	t.Run("the check finds the debris and names it", func(t *testing.T) {
 		got := strayRefs(t, pool, household)
+		// 7 label hits (3 Liam, 1 Ava, 2 Nora, 1 document) + 3 prose hits on
+		// the one row whose description lists all three children.
 		want := []string{
-			"calendar:Ava", "calendar:Liam", "calendar:Liam", "calendar:Liam",
-			"calendar:Nora", "calendar:Nora",
+			"calendar:Ava", "calendar:Ava",
+			"calendar:Liam", "calendar:Liam", "calendar:Liam", "calendar:Liam",
+			"calendar:Nora", "calendar:Nora", "calendar:Nora",
 			"document:Nora",
 		}
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Fatalf("check = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("tier 2 reports prose that names an established stray", func(t *testing.T) {
+		var where string
+		if err := pool.QueryRow(ctx,
+			`SELECT where_ FROM household_stray_person_refs($1) s
+			   JOIN calendar_objects co ON co.id = s.id
+			  WHERE co.uid = 'thanks-run' LIMIT 1`, household).Scan(&where); err != nil {
+			t.Fatalf("tier 2 missed the prose row: %v", err)
+		}
+		if where != "text" {
+			t.Errorf("where_ = %q, want text", where)
 		}
 	})
 
@@ -178,6 +197,28 @@ func TestHouseholdNameDebris095(t *testing.T) {
 		}
 		if superseded == nil || *superseded != "stranger_name" {
 			t.Errorf("superseded_reason = %v, want stranger_name", superseded)
+		}
+	})
+
+	t.Run("the prose row survives and its description is scrubbed", func(t *testing.T) {
+		var desc string
+		var superseded *string
+		if err := pool.QueryRow(ctx,
+			`SELECT ical_data::jsonb ->> 'description', superseded_reason
+			   FROM calendar_objects WHERE uid = 'thanks-run'`,
+		).Scan(&desc, &superseded); err != nil {
+			t.Fatalf("prose row: %v", err)
+		}
+		if superseded != nil {
+			t.Errorf("a real family row was retired for a description: %v", *superseded)
+		}
+		for _, n := range []string{"Ava", "Liam", "Nora"} {
+			if strings.Contains(desc, n) {
+				t.Errorf("description still names %s: %q", n, desc)
+			}
+		}
+		if !strings.Contains(desc, "the kids") {
+			t.Errorf("the scrub lost the sentence: %q", desc)
 		}
 	})
 
