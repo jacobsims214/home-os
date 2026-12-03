@@ -96,6 +96,16 @@ const (
 // exampleListID is the list id used in error examples.
 const exampleListID = "7c1e2a9b-4d3f-4e8a-b6c5-2f9d0e1a3b4c"
 
+// listCreateDescription is list_create's tools/list description. It names the
+// job the tool does — a shared list people open and tick items off — because
+// an agent asked for "a list I can hand Jacob" filed a note instead (#5997):
+// the description said only "start a list, optionally from a template", which
+// reads like a note with structure, and never said note_create was the tool
+// for free text. The pair is made unambiguous in both directions with one
+// clause each (note.CreateDescription points back here). At most 200
+// characters, the catalog's description limit.
+const listCreateDescription = `Start a shared checklist the family opens and ticks items off: grocery, chores, packing, shopping, optionally from a template. Returns the list and its items. For free text use note_create.`
+
 // ---------------------------------------------------------------------------
 // Output types. IDs are strings: the outputSchema is inferred with
 // jsonschema-go, which sees uuid.UUID as a [16]byte array.
@@ -1501,7 +1511,7 @@ func NewListGetTool(pool *pgxpool.Pool) (string, mcp.Tool, handlerFunc) {
 // made an active list with the same name and kind in the last 10 minutes.
 func NewListCreateTool(pool *pgxpool.Pool) (string, mcp.Tool, handlerFunc) {
 	tool := mcp.NewTool("list_create", append([]mcp.ToolOption{
-		mcp.WithDescription(`Start a list, optionally copied from a template ("Beach trip" from the packing template) and with first items.`),
+		mcp.WithDescription(listCreateDescription),
 		mcp.WithString("name", mcp.Description("List name, e.g. Beach trip"), mcp.Required(), mcp.MaxLength(maxNameRunes)),
 		mcp.WithString("kind", mcp.Description("What kind of list"), mcp.Required(), mcp.Enum(kinds...)),
 		mcp.WithString("from_template_id", mcp.Description("Template to copy: its id or name, e.g. Beach trip packing")),
