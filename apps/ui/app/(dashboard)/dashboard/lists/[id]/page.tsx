@@ -32,7 +32,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { notFound, useParams } from "next/navigation";
+import { notFound, useParams, useRouter } from "next/navigation";
 import { notifications } from "@mantine/notifications";
 import {
   IconArchive,
@@ -40,12 +40,14 @@ import {
   IconCheck,
   IconDots,
   IconShoppingCart,
+  IconTrash,
 } from "@tabler/icons-react";
 import { ResponsiveModal, ResponsiveModalActions } from "@/components/ui";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import {
   useAddItem,
   useCheckBatcher,
+  useDeleteList,
   useItemsFeed,
   useList,
   usePeople,
@@ -82,6 +84,7 @@ export default function ListDetailPage() {
   const params = useParams<{ id: string }>();
   const listId = typeof params?.id === "string" ? params.id : Array.isArray(params?.id) ? params.id[0] : "";
   const role = useNavRole();
+  const router = useRouter();
 
   const canManage = role == null ? true : MANAGE_ROLES.has(role);
   const canAdd = role == null ? true : ADD_ROLES.has(role);
@@ -102,11 +105,13 @@ export default function ListDetailPage() {
   const addItem = useAddItem();
   const removeItem = useRemoveItem();
   const updateList = useUpdateList();
+  const deleteList = useDeleteList();
 
   const [editorItem, setEditorItem] = useState<ListItem | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // The FAMILY's day (#5316): "bought today" is the household's today, not a
   // UTC browser's. todayKey() takes it as an argument (see lib/lists/model).
@@ -155,6 +160,26 @@ export default function ListDetailPage() {
       });
     } catch (err) {
       notifications.show({ message: err instanceof Error ? err.message : "That didn't save", color: "red" });
+    }
+  };
+  /**
+   * Delete for good. Guarded by the confirmation step below, and archived
+   * lists keep the same confirmation — the difference is that an archived list
+   * still has Unarchive waiting for it, so deleting one is a deliberate second
+   * decision, not a slip on a swipe.
+   */
+  const remove = async (name: string) => {
+    try {
+      await deleteList.mutateAsync({ listId });
+      setConfirmDelete(false);
+      setActionsOpen(false);
+      notifications.show({ message: `Deleted ${name}`, color: "teal" });
+      // The list no longer exists, so this page has nothing to show: leave for
+      // the index rather than sit on a now-404 route. The index re-reads its
+      // rows (useDeleteList invalidated them), so the card is already gone.
+      router.replace("/dashboard/lists");
+    } catch (err) {
+      notifications.show({ message: err instanceof Error ? err.message : "That didn't delete", color: "red" });
     }
   };
 
@@ -271,7 +296,10 @@ export default function ListDetailPage() {
               Shop
             </button>
           )}
-          {canManage && !archived && (
+          {/* The actions menu stays on an archived list too: its only remaining
+              entry there is Delete, and an archived list is exactly the one
+              someone decides to throw away for good. */}
+          {canManage && (
             <button
               type="button"
               onClick={() => setActionsOpen(true)}
@@ -444,37 +472,101 @@ export default function ListDetailPage() {
         title={list.name}
       >
         <ul className="-mx-2">
+          {/* An archived list only offers Delete here: the banner above already
+              carries Unarchive, and renaming a list nobody can see yet is not
+              the reason that menu was opened. */}
+          {!archived && (
+            <>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionsOpen(false);
+                    setRenaming(true);
+                  }}
+                  className="flex min-h-[52px] w-full items-center gap-3.5 rounded-token-sm px-5 text-left text-[16px] font-medium text-ink hover:bg-surface-2"
+                >
+                  Rename
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionsOpen(false);
+                    void archive(list.name);
+                  }}
+                  className="flex min-h-[52px] w-full items-center gap-3.5 rounded-token-sm px-5 text-left text-[16px] font-medium text-ink hover:bg-surface-2"
+                >
+                  <IconArchive size={20} stroke={STROKE} aria-hidden />
+                  <span className="flex-1">
+                    Archive list
+                    <small className="block text-[12.5px] font-normal text-ink-3">
+                      Hides it from Lists. You can unarchive it any time.
+                    </small>
+                  </span>
+                </button>
+              </li>
+            </>
+          )}
           <li>
             <button
               type="button"
               onClick={() => {
                 setActionsOpen(false);
-                setRenaming(true);
+                setConfirmDelete(true);
               }}
-              className="flex min-h-[52px] w-full items-center gap-3.5 rounded-token-sm px-5 text-left text-[16px] font-medium text-ink hover:bg-surface-2"
+              className="flex min-h-[52px] w-full items-center gap-3.5 rounded-token-sm px-5 text-left text-[16px] font-medium text-danger hover:bg-surface-2"
             >
-              Rename
-            </button>
-          </li>
-          <li>
-            <button
-              type="button"
-              onClick={() => {
-                setActionsOpen(false);
-                void archive(list.name);
-              }}
-              className="flex min-h-[52px] w-full items-center gap-3.5 rounded-token-sm px-5 text-left text-[16px] font-medium text-ink hover:bg-surface-2"
-            >
-              <IconArchive size={20} stroke={STROKE} aria-hidden />
+              <IconTrash size={20} stroke={STROKE} aria-hidden />
               <span className="flex-1">
-                Archive list
+                Delete list
                 <small className="block text-[12.5px] font-normal text-ink-3">
-                  Hides it from Lists. You can unarchive it any time.
+                  Removes it and its items for everyone. Can&rsquo;t be undone.
                 </small>
               </span>
             </button>
           </li>
         </ul>
+      </ResponsiveModal>
+
+      {/*
+        Delete asks first, and says what is lost. The item count is the honest
+        number — an empty list is a cheap mistake, a 40-item weekly shop is not
+        — and the message points at Archive, which is the reversible thing the
+        person probably meant.
+      */}
+      <ResponsiveModal opened={confirmDelete} onClose={() => setConfirmDelete(false)} title="Delete this list?">
+        <p className="text-sm text-ink-2">
+          <b className="font-semibold text-ink">{list.name}</b>
+          {items.length > 0 && (
+            <>
+              {" "}and its {items.length} {items.length === 1 ? "item" : "items"}
+            </>
+          )}{" "}
+          will be removed for everyone in the family. This can&rsquo;t be undone.
+        </p>
+        <p className="mt-2 text-[13px] text-ink-3">
+          Want it out of the way but kept? Close this and choose Archive instead.
+        </p>
+        <ResponsiveModalActions>
+          <button
+            type="button"
+            onClick={() => setConfirmDelete(false)}
+            className="min-h-11 rounded-token-sm px-4 text-sm font-semibold text-ink-2"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void remove(list.name)}
+            disabled={deleteList.isPending}
+            data-testid="list-delete-confirm"
+            className="min-h-11 rounded-token-sm bg-danger px-4 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {deleteList.isPending ? "Deleting…" : "Delete list"}
+          </button>
+        </ResponsiveModalActions>
       </ResponsiveModal>
 
       <RenameModal
