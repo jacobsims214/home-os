@@ -39,6 +39,8 @@ export interface MyHousehold {
   id: string;
   name: string;
   timezone: string;
+  /** The house a new record is filed under by default (#6057). Null = none. */
+  default_property_id?: string | null;
   role: string;
   joined_at: string;
   is_default?: boolean;

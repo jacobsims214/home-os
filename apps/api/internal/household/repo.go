@@ -181,8 +181,14 @@ type UserHousehold struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	Timezone string    `json:"timezone"`
-	Role     string    `json:"role"`
-	JoinedAt time.Time `json:"joined_at"`
+	// DefaultPropertyID is households.default_property_id: the house a new
+	// record is filed under by default, null when the family has not chosen
+	// one. Carried here (not only on GET /households/me, which serialises the
+	// Household struct's capitalised field names) because /me/households is
+	// the UI's one household source (#5300).
+	DefaultPropertyID *uuid.UUID `json:"default_property_id"`
+	Role              string     `json:"role"`
+	JoinedAt          time.Time  `json:"joined_at"`
 }
 
 // ListForUser returns every household userID is a member of, oldest
@@ -190,7 +196,7 @@ type UserHousehold struct {
 // entry is the one the API uses when a request carries no X-Household-ID.
 func (r *Repo) ListForUser(ctx context.Context, userID uuid.UUID) ([]UserHousehold, error) {
 	rows, err := r.pool.Query(ctx,
-		`SELECT h.id::text, h.name, h.timezone, m.role::text, m.created_at
+		`SELECT h.id::text, h.name, h.timezone, h.default_property_id, m.role::text, m.created_at
 		 FROM memberships m
 		 JOIN households h ON h.id = m.household_id
 		 WHERE m.user_id = $1
@@ -203,7 +209,7 @@ func (r *Repo) ListForUser(ctx context.Context, userID uuid.UUID) ([]UserHouseho
 	out := []UserHousehold{}
 	for rows.Next() {
 		var h UserHousehold
-		if err := rows.Scan(&h.ID, &h.Name, &h.Timezone, &h.Role, &h.JoinedAt); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.Timezone, &h.DefaultPropertyID, &h.Role, &h.JoinedAt); err != nil {
 			return nil, fmt.Errorf("scan user household: %w", err)
 		}
 		out = append(out, h)
