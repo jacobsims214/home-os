@@ -95,9 +95,17 @@ func setupProperty(t *testing.T) *propertyFixture {
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, hid, pid, name, category, frequency, dueDate, amount)
 		require.NoError(t, err)
 	}
+	// A monthly bill's schedule is due_day; due_date must be NULL on those rows
+	// (bills_schedule_one_representation_check, migration 082).
+	mustInsertMonthly := func(name, category string, dueDay int, amount string) {
+		_, err := pool.Exec(ctx, `INSERT INTO bills
+			(household_id, property_id, name, category, frequency, due_day, amount)
+			VALUES ($1, $2, $3, $4, 'monthly', $5, $6)`, hid, pid, name, category, dueDay, amount)
+		require.NoError(t, err)
+	}
 	mustInsert("Main Residence property tax", "Taxes", "annual", "2026-12-15", "3600")
 	mustInsert("Main Residence insurance", "Insurance", "annual", "2027-03-01", "1800")
-	mustInsert("Main Residence HOA fee", "HOA", "monthly", "2026-12-01", "50")
+	mustInsertMonthly("Main Residence HOA fee", "HOA", 1, "50")
 
 	// insurance_provider is the insurance bill's vendor (ProviderSQL).
 	var vid string

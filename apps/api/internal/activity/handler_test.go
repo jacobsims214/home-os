@@ -375,14 +375,32 @@ func TestList_HouseholdScoping(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// A member of both families picks one with X-Household-ID.
+	//
+	// This insert also writes the membership audit row migration 086 attached
+	// to memberships (#5518): Dana joins the other family, so the feed there
+	// carries the membership itself as well as the person record 041's trigger
+	// creates for it. Before 086 it was the person row alone. Compare as a set:
+	// the relative order of the two rows inside the one transaction is the
+	// trigger firing order, which this test has no business pinning
+	// (TestList_NewestFirstWithActors owns ordering).
 	_, err := f.pool.Exec(context.Background(),
 		`INSERT INTO memberships (household_id, user_id, role) VALUES ($1, $2, 'family_member')`, s.other, s.dana.userID)
 	require.NoError(t, err)
 	rec, p = get(t, h, s.dana, nil, s.other)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Len(t, p.Data, 2, "joining logged Dana's new person record there")
-	assert.Equal(t, `created person "Dana"`, p.Data[0].Summary)
-	assert.Contains(t, p.Data[1].Summary, "Not yours")
+	require.Len(t, p.Data, 3, "the other family's existing entry, plus Dana's membership and person records")
+	var summaries []string
+	for _, e := range p.Data {
+		summaries = append(summaries, e.Summary)
+	}
+	assert.ElementsMatch(t, []string{
+		`created list "Not yours"`,
+		`created person "Dana"`,
+		`created membership "Dana as family_member"`,
+	}, summaries)
+	rec, p = get(t, h, s.dana, nil, s.hh)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Len(t, p.Data, 5)
 	rec, p = get(t, h, s.dana, nil, s.hh)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Len(t, p.Data, 5)
