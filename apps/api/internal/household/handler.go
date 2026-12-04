@@ -303,15 +303,24 @@ func writeHouseholdError(w http.ResponseWriter, err error) {
 		apierr.Forbidden(w, "only owners and family managers can change the household")
 	case errors.Is(err, ErrHouseholdNotFound):
 		apierr.NotFound(w, "household not found")
+	case errors.Is(err, ErrDefaultPropertyNotFound):
+		apierr.BadRequest(w, "default_property_id must be one of this household's properties")
 	default:
 		apierr.InternalError(w, err)
 	}
 }
 
-// Update PATCH /api/v1/households/{id} — rename a family and/or set its time
-// zone. Body: {"name"?, "timezone"?}; at least one, and a field that is sent
-// must be valid (a null or "" name/timezone is refused, not ignored, so a UI
-// bug never silently drops the user's edit).
+// Update PATCH /api/v1/households/{id} — rename a family, set its time zone
+// and/or choose its default property. Body: {"name"?, "timezone"?,
+// "default_property_id"?}; at least one, and a field that is sent must be valid
+// (a null or "" name/timezone is refused, not ignored, so a UI bug never
+// silently drops the user's edit).
+//
+// default_property_id: a properties.id of THIS household (400 otherwise, and
+// another family's id answers exactly as an unknown one), or null to clear the
+// default. It is the house a new record is filed under by default. Unlike
+// name/timezone, null is meaningful here — "no default" is a real state — so
+// absent (leave it alone) and null (clear it) are both supported.
 //
 // Who may: owner and family_manager of that household only (the household
 // role policy's household/write grant, decisions/2026-11-15-role-policy.md).
@@ -358,21 +367,23 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// RawMessage keeps "field absent" (leave it unchanged) apart from "field
-	// sent null" (refused): a null decodes into a *string as nil, which would
+	// sent null" (refused for name/timezone; clears the default for
+	// default_property_id): a null decodes into a *string as nil, which would
 	// quietly drop the client's edit. Unknown keys are ignored, so a client
 	// may PATCH back the whole household object it read; a body with only a
 	// misspelt key still fails the "at least one field" check below.
 	var req struct {
-		Name     json.RawMessage `json:"name"`
-		Timezone json.RawMessage `json:"timezone"`
+		Name              json.RawMessage `json:"name"`
+		Timezone          json.RawMessage `json:"timezone"`
+		DefaultPropertyID json.RawMessage `json:"default_property_id"`
 	}
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(&req); err != nil {
 		apierr.BadRequest(w, "invalid body")
 		return
 	}
-	if len(req.Name) == 0 && len(req.Timezone) == 0 {
-		apierr.BadRequest(w, "name or timezone is required")
+	if len(req.Name) == 0 && len(req.Timezone) == 0 && len(req.DefaultPropertyID) == 0 {
+		apierr.BadRequest(w, "name, timezone or default_property_id is required")
 		return
 	}
 	upd := HouseholdUpdate{}
@@ -406,6 +417,25 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		upd.Timezone = &tz
 	}
+	if len(req.DefaultPropertyID) > 0 {
+		// Absent leaves it alone; null CLEARS it (a real state: no default);
+		// "" is refused rather than treated as null, so a UI bug that sends an
+		// empty select cannot silently wipe the family's default.
+		upd.SetDefaultProperty = true
+		if string(req.DefaultPropertyID) != "null" {
+			var raw string
+			if json.Unmarshal(req.DefaultPropertyID, &raw) != nil {
+				apierr.BadRequest(w, "default_property_id must be a property UUID or null")
+				return
+			}
+			propertyID, err := uuid.Parse(strings.TrimSpace(raw))
+			if err != nil {
+				apierr.BadRequest(w, "default_property_id must be a property UUID or null")
+				return
+			}
+			upd.DefaultPropertyID = &propertyID
+		}
+	}
 
 	hh, err := h.repo.UpdateHousehold(r.Context(), householdID, actorID, upd)
 	if err != nil {
@@ -414,13 +444,15 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("household: updated", "household_id", hh.ID, "user_id", actorID,
 		"name_changed", upd.Name != nil, "timezone_changed", upd.Timezone != nil,
-		"timezone", hh.Timezone)
+		"timezone", hh.Timezone, "default_property_changed", upd.SetDefaultProperty,
+		"default_property_id", hh.DefaultPropertyID)
 	apierr.JSON(w, http.StatusOK, map[string]any{"data": householdResponse{
-		ID:        hh.ID.String(),
-		Name:      hh.Name,
-		Timezone:  hh.Timezone,
-		CreatedAt: hh.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt: hh.UpdatedAt.UTC().Format(time.RFC3339),
+		ID:                hh.ID.String(),
+		Name:              hh.Name,
+		Timezone:          hh.Timezone,
+		DefaultPropertyID: hh.DefaultPropertyID,
+		CreatedAt:         hh.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:         hh.UpdatedAt.UTC().Format(time.RFC3339),
 	}})
 }
 
@@ -430,11 +462,16 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 // /api/v1/households/me predates that convention and still serialises the
 // Household struct's own field names.)
 type householdResponse struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Timezone  string `json:"timezone"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// DefaultPropertyID is null when the family has not chosen one; "absent"
+	// never happens on the way out (no omitempty), so a client can tell "no
+	// default" from "field missing" — the same rule as /auth/me's
+	// is_instance_admin.
+	DefaultPropertyID *uuid.UUID `json:"default_property_id"`
+	Timezone          string     `json:"timezone"`
+	CreatedAt         string     `json:"created_at"`
+	UpdatedAt         string     `json:"updated_at"`
 }
 
 // ListMembers GET /api/v1/households/me/members
