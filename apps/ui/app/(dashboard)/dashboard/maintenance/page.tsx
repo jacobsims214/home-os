@@ -23,7 +23,8 @@
  */
 
 import { Badge, Button, Skeleton, Text, Title } from "@mantine/core";
-import { IconLock, IconTool } from "@tabler/icons-react";
+import { IconLock, IconRepeat, IconTool } from "@tabler/icons-react";
+import Link from "next/link";
 import MaintenanceKanban from "@/components/maintenance/MaintenanceKanban";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import { canSeeEntity, roleKnown } from "@/lib/resource-access";
@@ -84,6 +85,24 @@ export default function MaintenancePage() {
           </span>
         </div>
       )}
+      {/* Recurring upkeep (#6036): schedules were reachable from nowhere while
+          the API has listed them since migration 008. A sibling route, not a
+          tab, because the board is already the whole page. */}
+      <div className="mb-4 flex items-center justify-between gap-3 rounded-token-md border border-line bg-surface px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <IconRepeat size={18} stroke={ICON_STROKE} className="shrink-0 text-ink-3" aria-hidden />
+          <span className="truncate text-sm text-ink-2">
+            <b className="font-semibold text-ink">Recurring upkeep.</b> The filters, the boiler, the gutters.
+          </span>
+        </div>
+        <Link
+          href="/dashboard/maintenance/schedules"
+          className="shrink-0 text-sm font-semibold text-[var(--mantine-color-blue-6)] underline-offset-2 hover:underline"
+          data-testid="schedules-link"
+        >
+          Schedules
+        </Link>
+      </div>
       <MaintenanceKanban canChangeStatus={canChangeStatus} canEdit={canEdit} />
     </div>
   );

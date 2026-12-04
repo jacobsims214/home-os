@@ -261,6 +261,12 @@ type updateScheduleRequest struct {
 	// that task when the schedule has none open yet). A schedule's date
 	// lives on a task, so this is how "next due" is edited.
 	DueDate *string `json:"due_date,omitempty"`
+	// ClearSubject says "about nothing in particular, the family's". It
+	// exists because subject.Fields is made of pointers with omitempty: an
+	// absent field and an explicit null decode the same, so without this a
+	// schedule could be moved between a furnace and the van but never back to
+	// "the house's, not a thing".
+	ClearSubject bool `json:"clear_subject,omitempty"`
 	subject.Fields
 }
 
@@ -951,7 +957,13 @@ func (h *Handler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		updates.EstimatedCost = req.EstimatedCost
 	}
 	var subj *subject.Subject
-	if req.Fields != (subject.Fields{}) {
+	if req.ClearSubject {
+		if req.Fields != (subject.Fields{}) {
+			apierr.BadRequest(w, "clear_subject cannot be combined with a property, asset or vehicle")
+			return
+		}
+		subj = &subject.Subject{}
+	} else if req.Fields != (subject.Fields{}) {
 		subj = &subject.Subject{PropertyID: existing.PropertyID, VehicleID: existing.VehicleID, AssetID: existing.AssetID}
 		if err := req.Fields.Apply(subj); err != nil {
 			apierr.BadRequest(w, err.Error())
