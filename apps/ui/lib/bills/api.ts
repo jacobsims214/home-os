@@ -183,6 +183,13 @@ export interface BillBody {
   asset_id?: string;
   vehicle_id?: string;
   is_autopay?: boolean;
+  /**
+   * bills.autopay_account_id (075): the payment_accounts row this bill pays
+   * itself from, or null to clear it. The database refuses an id on a bill that
+   * is not autopay (bills_autopay_account_check), so it is only ever sent with
+   * is_autopay true — or as null, which is always legal.
+   */
+  autopay_account_id?: string | null;
   account_number?: string;
   payment_url?: string;
   notes?: string;
