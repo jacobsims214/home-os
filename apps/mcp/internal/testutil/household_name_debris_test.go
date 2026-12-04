@@ -1,12 +1,12 @@
 package testutil
 
-// Tests for migration 095 (#5996): the household name debris is repaired, and
+// Tests for migration 097 (#5996): the household name debris is repaired, and
 // THE CHECK — household_stray_person_refs() — is the regression test.
 //
 // The defect: a household's calendar events, bills and documents named
 // children who are not in the family (Liam/Ava/Nora against a family of
 // Amber/Jacob/Lily/Maya/Noah). Verified on production 2026-12-03 as data
-// debris, not a scoping bug, so the repair is a data fix (095) and the thing
+// debris, not a scoping bug, so the repair is a data fix (097) and the thing
 // that stops it coming back unseen is this query.
 //
 // The test's job is twofold and the second half is the important one:
@@ -16,7 +16,7 @@ package testutil
 //  2. the check can FAIL — the debris is written back after the repair and the
 //     check reports it again. A check that cannot fail is not a check.
 //
-// Migration 095's one-time repair runs over every household as the migration
+// Migration 097's one-time repair runs over every household as the migration
 // applies, so a household seeded AFTER the template was migrated is
 // unrepaired by definition; the test calls repair_household_name_debris()
 // itself, which is the same function the deploy runs.
@@ -121,7 +121,7 @@ func strayRefs(t *testing.T, pool *pgxpool.Pool, household uuid.UUID) []string {
 	return out
 }
 
-func TestHouseholdNameDebris095(t *testing.T) {
+func TestHouseholdNameDebris097(t *testing.T) {
 	pool := NewPool(t)
 	ctx := context.Background()
 	household := strayFamily(t, pool)

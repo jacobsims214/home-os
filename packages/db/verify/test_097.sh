@@ -1,11 +1,11 @@
 #!/bin/bash
-# 095_household_name_debris — the repair and THE CHECK, against real
+# 097_household_name_debris — the repair and THE CHECK, against real
 # PostgreSQL 16 with every earlier migration applied, on the real production
 # titles (#5996).
 #
 #   initdb -D /tmp/pg5996 -U postgres --auth=trust
 #   pg_ctl -D /tmp/pg5996 -o "-p 55496 -k /tmp -c listen_addresses=127.0.0.1" start
-#   PGPORT=55496 ./packages/db/verify/test_095.sh
+#   PGPORT=55496 ./packages/db/verify/test_097.sh
 #
 # What it proves, in order:
 #   1. 001..094 applies, and the debris is REAL on it: a household whose real
@@ -14,7 +14,7 @@
 #   2. household_stray_person_refs() finds exactly those rows, counts per name,
 #      and does NOT report the legitimate ones ("Mrs. Kim's studio" in a
 #      description, "Riverside"/"Biscuit" as vocabulary, "Grandma's birthday").
-#   3. 095 up: every stray calendar row is superseded IN PLACE (never deleted,
+#   3. 097 up: every stray calendar row is superseded IN PLACE (never deleted,
 #      its ical_data intact, one UPDATE undoes it), a calendar_changes 'delete'
 #      row exists per retired row, the ctag bumped, the documents are renamed
 #      with the reference gone, and the bill's money is untouched.
@@ -32,7 +32,7 @@ export PATH=/opt/homebrew/opt/postgresql@16/bin:$PATH
 PHOST="${PGHOST:-127.0.0.1}"
 PPORT="${PGPORT:-55496}"
 PSQL="${PSQL:-psql} -h $PHOST -p $PPORT"
-DB=homeos095
+DB=homeos097
 
 fail() { echo "FAIL: $*"; exit 1; }
 q()  { $PSQL -U postgres -d "$DB" -tAF'|' -c "$1"; }
@@ -43,29 +43,29 @@ same() { # same "<label>" "<sql>" "<expected>"
   echo "    OK        $1 = $3"
 }
 
-echo "=== 0. postgres, and 095 is the head with no duplicate numbers ==="
+echo "=== 0. postgres, and 097 is the head with no duplicate numbers ==="
 $PSQL -U postgres -d postgres -tAc "SELECT current_setting('server_version_num')::int >= 160000" | grep -qx t || fail "need PostgreSQL 16+"
 echo "    $($PSQL -U postgres -d postgres -tAc "SELECT current_setting('server_version')")"
-ls "$MIG"/095_*.up.sql >/dev/null 2>&1 || fail "095_household_name_debris.up.sql missing"
+ls "$MIG"/097_*.up.sql >/dev/null 2>&1 || fail "097_household_name_debris.up.sql missing"
 dups=$(ls "$MIG"/*.up.sql | sed -E 's|.*/([0-9]+)_.*|\1|' | sort | uniq -d)
 [ -z "$dups" ] || fail "duplicate migration numbers: $dups"
 head_num=$(ls "$MIG"/*.up.sql | sed -E 's|.*/([0-9]+)_.*|\1|' | sort -n | tail -1)
-[ "$head_num" = "095" ] || fail "head is $head_num, expected 095"
-echo "    no duplicates; head = 095"
+[ "$head_num" = "097" ] || fail "head is $head_num, expected 097"
+echo "    no duplicates; head = 097"
 
-echo "=== 1. fresh database, apply 001..094 ==="
+echo "=== 1. fresh database, apply 001..096 ==="
 $PSQL -U postgres -d postgres -c "DROP DATABASE IF EXISTS $DB;" >/dev/null
 $PSQL -U postgres -d postgres -c "CREATE DATABASE $DB;" >/dev/null
 $PSQL -U postgres -d "$DB" -q -c "CREATE ROLE app;" >/dev/null 2>&1
 n=0
 for f in $(ls "$MIG"/*.up.sql | sort); do
   bn=$(basename "$f" | cut -d_ -f1)
-  [ "$bn" -ge 95 ] && continue
+  [ "$bn" -ge 97 ] && continue
   out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$f" 2>&1)
   if [ $? -ne 0 ]; then echo "--- $bn FAILED ---"; echo "$out" | tail -20; fail "baseline migration $bn"; fi
   n=$((n+1))
 done
-echo "    $n migrations applied (001..094)"
+echo "    $n migrations applied (001..096)"
 
 echo "=== 1b. the household, and the debris, exactly as production has it ==="
 H='0c5890b2-dfe5-44d3-8dea-287288e7de94'
@@ -138,8 +138,8 @@ qq "INSERT INTO files (id,household_id,blob_id,name,content_type,size,entity_typ
             'Riverside Pediatrics Statement 11/10/2026 — Nora Sims (well visit copay \$35)','medical',
             'Patient: Nora Sims');" || fail "seed document"
 
-echo "=== 2. BEFORE: the debris is real at 094 (plain SQL: the check does not exist yet) ==="
-cat > /tmp/q095_before.sql <<'SQL'
+echo "=== 2. BEFORE: the debris is real at 096 (plain SQL: the check does not exist yet) ==="
+cat > /tmp/q097_before.sql <<'SQL'
 WITH n(x) AS (VALUES ('Liam'),('Ava'),('Nora'))
 SELECT n.x AS name,
        (SELECT count(*) FROM calendar_objects co JOIN calendars c ON c.id = co.calendar_id
@@ -153,7 +153,7 @@ SELECT n.x AS name,
   FROM n ORDER BY n.x;
 SQL
 echo "    live rows naming each stray name (the ticket's before numbers):"
-$PSQL -U postgres -d "$DB" -tAF'|' -v h="$H" -f /tmp/q095_before.sql | sed 's/^/      /'
+$PSQL -U postgres -d "$DB" -tAF'|' -v h="$H" -f /tmp/q097_before.sql | sed 's/^/      /'
 same "calendar events naming Liam, Ava, Nora at 094 (Liam 5, Ava 2, Nora 4)" \
   "SELECT string_agg(n.x || '=' || (SELECT count(*) FROM calendar_objects co JOIN calendars c ON c.id = co.calendar_id
       WHERE c.household_id = '$H' AND co.superseded_at IS NULL
@@ -174,9 +174,9 @@ same "3 live rows carry the names only in PROSE (tier-2 candidates, plain SQL)" 
       AND (co.ical_data::jsonb ->> 'description') ~ '\\y(Liam|Ava|Nora)\\y'" "3"
 
 echo "=== 3. UP: the repair ==="
-out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/095_household_name_debris.up.sql" 2>&1)
+out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/097_household_name_debris.up.sql" 2>&1)
 rc=$?; echo "$out" | grep -E "NOTICE" | sed 's/^/    /'
-[ $rc -eq 0 ] || { echo "$out" | tail -20; fail "095 up"; }
+[ $rc -eq 0 ] || { echo "$out" | tail -20; fail "097 up"; }
 
 echo "=== 3a. CALENDAR: retired in place, never deleted ==="
 same "every debris row still EXISTS (nothing was deleted)" \
@@ -282,8 +282,8 @@ same "no new calendar_changes rows" "SELECT count(*) FROM calendar_changes" "$ch
 same "no ctag bump" "SELECT md5(string_agg(ctag,'|' ORDER BY id)) FROM calendars" "$ctags_before"
 
 echo "=== 7. DOWN: every retired row is live again, with a 'create' change row ==="
-out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/095_household_name_debris.down.sql" 2>&1)
-rc=$?; [ $rc -eq 0 ] || { echo "$out" | tail -20; fail "095 down"; }
+out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/097_household_name_debris.down.sql" 2>&1)
+rc=$?; [ $rc -eq 0 ] || { echo "$out" | tail -20; fail "097 down"; }
 echo "$out" | grep NOTICE | sed 's/^/    /'
 same "no row carries stranger_name any more (the restored CHECK forbids it)" \
   "SELECT count(*) FROM calendar_objects WHERE superseded_reason='stranger_name'" "0"
@@ -293,10 +293,10 @@ same "all 11 retired rows are live again" \
       'ava-piano-1','ava-recital','nora-presch-1','nora-presch-2','nora-party','pay-nora')" "11"
 same "each un-retirement wrote a calendar_changes 'create'" \
   "SELECT count(*) FROM calendar_changes WHERE action='create'" "11"
-same "the down migration left no 095 function behind" \
+same "the down migration left no 097 function behind" \
   "SELECT count(*) FROM pg_proc WHERE proname IN ('strip_person_ref','person_ref_stop_words','household_known_names','household_people_names','scrub_names_from_text','household_stray_names','person_text_mentions')" "0"
-out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/095_household_name_debris.down.sql" 2>&1)
-[ $? -eq 0 ] || fail "095 down twice"
+out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/097_household_name_debris.down.sql" 2>&1)
+[ $? -eq 0 ] || fail "097 down twice"
 echo "    down twice OK"
 same "the check and the repair are gone at 094" \
   "SELECT count(*) FROM pg_proc WHERE proname IN ('household_stray_person_refs','repair_household_name_debris')" "0"
@@ -304,9 +304,9 @@ same "documents stay renamed on a downgrade (deliberate: debris is not restored)
   "SELECT count(*) FROM files WHERE household_id='$H' AND name ~ '\yNora\y'" "0"
 
 echo "=== 7b. UP AGAIN: the restored debris is repaired again ==="
-out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/095_household_name_debris.up.sql" 2>&1)
+out=$($PSQL -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -f - < "$MIG/097_household_name_debris.up.sql" 2>&1)
 rc=$?; echo "$out" | grep NOTICE | sed 's/^/    /'
-[ $rc -eq 0 ] || { echo "$out" | tail -20; fail "095 up again"; }
+[ $rc -eq 0 ] || { echo "$out" | tail -20; fail "097 up again"; }
 same "up again: the check is empty again" \
   "SELECT count(*) FROM household_stray_person_refs('$H')" "0"
 
@@ -349,4 +349,4 @@ same "the leading colon shape goes, the rest stays" \
   "SELECT strip_person_ref('Nora: preschool','Nora')" "preschool"
 
 echo
-echo "ALL 095 CHECKS PASSED"
+echo "ALL 097 CHECKS PASSED"

@@ -1,4 +1,8 @@
--- 095_household_name_debris.up.sql (HOME-OS-5996)
+-- 097_household_name_debris.up.sql (HOME-OS-5996)
+--
+-- Renumbered 095 -> 097 on landing (#6015): #75's 095_search_index_queue and
+-- 096_search_index_backfill reached main first, and go migrate refuses a
+-- duplicate version. The body is unchanged from the reviewed 095.
 --
 -- THE DEFECT. The war-game household (and any copy of it) has calendar events,
 -- bills and documents that name children who are not in the family. Verified
@@ -79,7 +83,7 @@
 -- THE REGRESSION CHECK is household_stray_person_refs(), never a trigger. A
 -- trigger would REFUSE a legitimate row: "Grandma's birthday" and "Kim's piano
 -- recital" are things a family really writes about people who are not members.
--- So the invariant is a query, asserted by packages/db/verify/test_095.sh and
+-- So the invariant is a query, asserted by packages/db/verify/test_097.sh and
 -- apps/mcp/internal/testutil/household_name_debris_test.go — and both prove
 -- the assertion CAN fail by writing debris back after the repair.
 --
@@ -210,7 +214,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION person_name_refs(TEXT) IS
-    'The names in subject position in a label: "Name:", "Name''s", "(Name", "— Name (". Not a general entity extractor; see 095''s header. #5996';
+    'The names in subject position in a label: "Name:", "Name''s", "(Name", "— Name (". Not a general entity extractor; see 097''s header. #5996';
 
 -- person_text_mentions(p_text, p_name) says whether p_name appears in p_text as
 -- a whole word. Deliberately not a substring match — "Avalanche" is not Ava.
@@ -265,7 +269,7 @@ AS $$
         SELECT household_known_names(p_household) AS vocab,
                household_people_names(p_household) AS people
     ), lbl AS (
-        -- LIVE labels, plus the labels of the rows 095 itself retired. The
+        -- LIVE labels, plus the labels of the rows 097 itself retired. The
         -- second half is what makes the set durable: retiring the row that
         -- named Liam must not retire the knowledge that Liam is debris for
         -- this household, or tier 2 would stop hunting prose the moment the
@@ -634,7 +638,7 @@ BEGIN
     FOR r IN SELECT id FROM households ORDER BY created_at, id LOOP
         SELECT * INTO t FROM repair_household_name_debris(r.id);
         IF t.calendar_superseded > 0 OR t.documents_renamed > 0 OR t.bills_renamed > 0 OR t.texts_scrubbed > 0 THEN
-            RAISE NOTICE '095: household %: superseded % calendar entries, renamed % documents and % bills, scrubbed % texts',
+            RAISE NOTICE '097: household %: superseded % calendar entries, renamed % documents and % bills, scrubbed % texts',
                 r.id, t.calendar_superseded, t.documents_renamed, t.bills_renamed, t.texts_scrubbed;
         END IF;
         n_cal  := n_cal + t.calendar_superseded;
@@ -643,7 +647,7 @@ BEGIN
         n_txt  := n_txt + t.texts_scrubbed;
         n_left := n_left + t.stray_remaining;
     END LOOP;
-    RAISE NOTICE '095: totals: % calendar entries retired, % documents renamed, % bills renamed, % texts scrubbed, % references still stray',
+    RAISE NOTICE '097: totals: % calendar entries retired, % documents renamed, % bills renamed, % texts scrubbed, % references still stray',
         n_cal, n_doc, n_bill, n_txt, n_left;
 END $$;
 

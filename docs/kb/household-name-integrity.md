@@ -1,4 +1,4 @@
-# Household name integrity: the debris repair (095) and its check
+# Household name integrity: the debris repair (097) and its check
 
 Written 2026-12-03 for HOME-OS-5996. **This file is the KB doc body** — if
 `amp_kb_write` was unreachable when the ticket completed, copy it into the
@@ -21,7 +21,7 @@ Production counts on `Sims Family (war game)` (people = Amber/Jacob/Lily/Maya/No
 | Ava  | 12 | 0 | 0 |
 | Nora | 21 | 0 | 1 |
 
-After 095 ran: 43 rows retired (Liam 15, Ava 10, Nora 18), 1 document renamed,
+After 097 ran: 43 rows retired (Liam 15, Ava 10, Nora 18), 1 document renamed,
 3 descriptions scrubbed, check = 0.
 
 ## The rule: what counts as a *name*
@@ -69,7 +69,7 @@ Tier 2 is bounded by tier 1 on purpose: the reference rule still decides what a
 name is, so the false-positive class stays closed.
 
 **The established set is durable.** `household_stray_names()` reads live labels
-**and the labels of rows 095 itself retired** (`superseded_reason =
+**and the labels of rows 097 itself retired** (`superseded_reason =
 'stranger_name'`). Without that second half, retiring the row that named Liam
 retired the knowledge that Liam is debris — and tier 2 stopped hunting prose
 the moment the repair finished, which is exactly the hole it exists to close.
@@ -98,7 +98,7 @@ the moment the repair finished, which is exactly the hole it exists to close.
 ## Gotchas
 
 - **A "fix" that is not re-runnable is not a fix for a data problem.** Every
-  095 function is `DROP` + `CREATE`, so the up migration applies over a database
+  097 function is `DROP` + `CREATE`, so the up migration applies over a database
   that already has it. A hand re-run is the normal case for a data repair; a
   `CREATE FUNCTION … already exists` failure wastes the run.
 - **073's `superseded_reason` CHECK had to grow** `'stranger_name'`. The down
@@ -107,15 +107,15 @@ the moment the repair finished, which is exactly the hole it exists to close.
 - **`cannot execute INSERT in a read-only transaction`** means you are on
   `home-os-postgres-1` (a read-only replica). The primary is
   `kubectl -n home-os get cluster home-os-postgres -o jsonpath='{.status.currentPrimary}'`.
-- **A migration is not the deploy.** 095 was applied by hand to production for
+- **A migration is not the deploy.** 097 was applied by hand to production for
   this ticket; the migration also runs on the next deploy, and is a no-op then.
 - `TestPeople041_EntityKindPerson` fails on `amp-5996` (a `058_same_family_fks`
-  down-migration dependency) **without** 095's files too — pre-existing.
+  down-migration dependency) **without** 097's files too — pre-existing.
 
 ## Files
 
-- `packages/db/migrations/095_household_name_debris.{up,down}.sql`
-- `packages/db/verify/test_095.sh` — real PG16, production titles verbatim,
+- `packages/db/migrations/097_household_name_debris.{up,down}.sql`
+- `packages/db/verify/test_097.sh` — real PG16, production titles verbatim,
   up/down/up, re-run no-op, and the check failing on re-injected debris
 - `apps/mcp/internal/testutil/household_name_debris_test.go` — the same invariant
   as a Go test, including the "check can fail" subtest

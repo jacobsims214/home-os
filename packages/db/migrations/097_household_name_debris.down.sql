@@ -1,12 +1,14 @@
--- 095_household_name_debris.down.sql (HOME-OS-5996)
+-- 097_household_name_debris.down.sql (HOME-OS-5996)
 --
--- Reverses 095_household_name_debris.up.sql. Everything the repair wrote is
+-- Renumbered 095 -> 097 on landing (#6015); see the up migration's header.
+--
+-- Reverses 097_household_name_debris.up.sql. Everything the repair wrote is
 -- reversible, because the repair deliberately chose mechanisms that can be
 -- undone:
 --
---   * calendar — every entry 095 retired is un-retired: superseded_at/by/reason
+--   * calendar — every entry 097 retired is un-retired: superseded_at/by/reason
 --     go back to NULL, a calendar_changes 'create' row puts it back on a
---     CalDAV client's next sync, and the ctag bumps again. Only rows 095
+--     CalDAV client's next sync, and the ctag bumps again. Only rows 097
 --     itself retired are touched (superseded_reason = 'stranger_name'), so a
 --     bill absorption or a duplicate retirement from 073/074 is left alone.
 --
@@ -17,7 +19,7 @@
 --     renames it left in place (their ids were never recorded, so it counts
 --     what would be reported now).
 --
---   * every 095 function is dropped, and
+--   * every 097 function is dropped, and
 --     superseded_reason goes back to 073's two values. Any row still holding
 --     'stranger_name' would violate the restored CHECK, so the un-retire above
 --     runs first: after this down migration no row carries that reason.
@@ -27,7 +29,7 @@
 BEGIN;
 
 -- ---------------------------------------------------------------------------
--- A. Un-retire what 095 retired
+-- A. Un-retire what 097 retired
 -- ---------------------------------------------------------------------------
 
 WITH mine AS (
@@ -76,6 +78,6 @@ ALTER TABLE calendar_objects
 COMMENT ON COLUMN calendar_objects.superseded_reason IS
     'Why the entry was retired: matched_bill (a bill with the same name and amount is the record) or duplicate. #4943';
 
--- Documents renamed by 095 are left renamed on purpose (see the header): a
+-- Documents renamed by 097 are left renamed on purpose (see the header): a
 -- downgrade must not put a stranger's name back on a family's paperwork.
 COMMIT;
