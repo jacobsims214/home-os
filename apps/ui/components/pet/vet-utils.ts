@@ -16,8 +16,15 @@ export interface VetContact {
 /** GET /api/v1/vendors?trade=vet: the family's vet contacts. */
 export const VET_TRADE = "vet";
 
-/** Query key for the vet list; under ["vendor"] so vendor invalidations refresh it too. */
-export const vetContactsKey = ["vendor", { trade: VET_TRADE }] as const;
+/**
+ * Query key for the vet list. It sits under the vendors namespace
+ * (`lib/query-keys.ts` `vendorKeys.all` = ["vendors"]), NOT under a singular
+ * `["vendor"]`: the Contacts page invalidates `["vendors"]` after a contact is
+ * added or edited, and the picker's own "add vet" invalidates the same key, so
+ * a vet created in either place shows up in the other. A singular key matched
+ * neither invalidation and the picker served a stale list (#6028).
+ */
+export const vetContactsKey = ["vendors", { trade: VET_TRADE }] as const;
 
 export type NewVetResult =
   | { ok: true; body: { name: string; phone?: string; specialty: string; trades: string[] } }
