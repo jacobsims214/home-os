@@ -12,6 +12,7 @@ import (
 	"home-os/api/internal/config"
 	"home-os/api/internal/search"
 	"home-os/api/internal/searchrecon"
+	"home-os/searchindex"
 )
 
 // reindex rebuilds the household_search Typesense collection from Postgres.
@@ -71,11 +72,41 @@ func main() {
 		log.Fatalf("files embedding migration: %v", err)
 	}
 
+	// Every entity type the collection covers is rebuilt through the ONE shared
+	// builder in packages/searchindex (#5314), so this tool has no document
+	// knowledge of its own. It used to carry a table list here with its own
+	// name/body columns — a second copy of the rules, and it wrote
+	// created_at/updated_at as "now", which sorted every result by reindex time
+	// instead of by when the thing actually changed. Build reads the real
+	// columns, so a rebuilt index is identical to the one the queue writes.
 	start := time.Now()
-	stats, err := searchrecon.Reconcile(ctx, pool, sc, *household)
-	if err != nil {
-		log.Fatalf("index from postgres: %v", err)
+	total := 0
+	for _, typ := range searchindex.Types() {
+		ids, err := searchindex.IDs(ctx, pool, typ)
+		if err != nil {
+			log.Printf("skip %s: %v", typ, err)
+			continue
+		}
+		for _, id := range ids {
+			doc, found, err := searchindex.Build(ctx, pool, typ, id)
+			if err != nil {
+				log.Printf("ERR %s/%s: %v", typ, id, err)
+				continue
+			}
+			if !found {
+				continue
+			}
+			if err := sc.IndexDocument(ctx, search.SearchDocument(*doc)); err != nil {
+				log.Printf("ERR %s/%s: %v", typ, id, err)
+			} else {
+				total++
+			}
+		}
 	}
-	fmt.Printf("Indexed %d documents across %d households (took %s)\n",
-		stats.Indexed, stats.Households, time.Since(start).Round(time.Millisecond))
+
+	// Files come from Reconcile too (048's document metadata, built by the
+	// same builder the file handler uses on upload/PATCH); the OCR text stays
+	// in the worker's files collection. Nothing is indexed twice.
+	fmt.Printf("Indexed %d documents (took %s)\n",
+		total, time.Since(start).Round(time.Millisecond))
 }

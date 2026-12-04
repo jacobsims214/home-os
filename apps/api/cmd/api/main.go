@@ -25,6 +25,7 @@ import (
 	"home-os/api/internal/invite"
 	"home-os/api/internal/middleware"
 	"home-os/api/internal/search"
+	"home-os/api/internal/searchqueue"
 	"home-os/api/internal/searchsweep"
 	"home-os/api/internal/seed"
 	"home-os/api/pkg/apierr"
@@ -119,13 +120,25 @@ func main() {
 		slog.Warn("search: failed to initialize collection", "error", err)
 	}
 
-	// Reconcile the index with Postgres on a timer (#5298). Records reach the
-	// database through four writers — these REST handlers, the MCP, CalDAV and
-	// the worker — and only the REST handlers index on write, so the index
-	// drifts by design. The sweep re-derives it from the source of truth, which
-	// is also what backfills a deployment that predates this change. It runs in
-	// the background and never fails startup: the index keeps its previous
-	// contents and the next tick retries.
+	// Drain search_index_queue (#5314): a trigger queues every write to an
+	// indexed table (migration 075), whichever caller made it — an API
+	// handler, an MCP tool, psql. This is the only writer of household_search
+	// documents, so indexing no longer depends on a caller remembering it.
+	//
+	// The REST handlers also call IndexNow on their own write paths, so a
+	// record is searchable before the handler responds; the drain is what
+	// catches the writers that cannot (the MCP, CalDAV, the worker).
+	go searchqueue.New(pool, searchClient).Run(ctx)
+
+	// Reconcile the index with Postgres on a timer (#5298). The queue above
+	// makes a write searchable promptly but it is a queue: a drain that dies,
+	// a trigger disabled by a rollback, or a deployment that predates 075
+	// leaves the index drifted. The sweep re-derives it from the source of
+	// truth on a timer, which is also what backfills an existing deployment.
+	// The two are complementary, not alternatives: the queue keeps the index
+	// fresh, the sweep keeps it honest. It runs in the background and never
+	// fails startup: the index keeps its previous contents and the next tick
+	// retries.
 	sweepCtx, stopSweep := context.WithCancel(ctx)
 	defer stopSweep()
 	go func() {
