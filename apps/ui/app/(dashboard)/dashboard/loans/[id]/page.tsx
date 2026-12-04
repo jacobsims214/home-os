@@ -172,8 +172,15 @@ export default function LoanDetailPage() {
   const subjectName = (value: string) =>
     !value ? "Family" : options.find((o) => o.value === value)?.label ?? "Family";
   const categories = (categoriesQuery.data?.data ?? []).map((c) => ({ value: c.id, label: c.name }));
-  const categoryName = (id: string | null | undefined) =>
-    !id ? null : categoriesQuery.data?.data.find((c) => c.id === id)?.name ?? null;
+  // A category id with the list not loaded yet is not "no category" — say
+  // nothing rather than claim the loan has none.
+  const categoryLabel = (id: string | null | undefined): string => {
+    if (!id) return "No category";
+    const name = categoriesQuery.data?.data.find((c) => c.id === id)?.name;
+    // Loading, or the categories endpoint refused this role: the loan does
+    // have a category, we just cannot name it — so do not claim it has none.
+    return name ?? "—";
+  };
 
   // Seed the form from the record when it arrives, and again on each entry to
   // edit mode, so a cancelled edit never leaves half a change behind.
@@ -337,7 +344,7 @@ export default function LoanDetailPage() {
           <Row label="Due day">{loan.due_day ? `Day ${loan.due_day} of the month` : "—"}</Row>
           <Row label="Start date">{fmtDate(loan.start_date) ?? "—"}</Row>
           <Row label="Payoff date">{fmtDate(loan.term_end) ?? "—"}</Row>
-          <Row label="Budget category">{categoryName(loan.budget_category_id) ?? "No category"}</Row>
+          <Row label="Budget category">{categoryLabel(loan.budget_category_id)}</Row>
         </dl>
       </div>
 
