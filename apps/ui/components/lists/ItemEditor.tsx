@@ -25,6 +25,7 @@ import { ResponsiveModal, ResponsiveModalActions } from "@/components/ui";
 import { apiFetch } from "@/lib/api";
 import { listKeys } from "@/lib/query-keys";
 import { AISLES } from "@/lib/lists/model";
+import { useRemoveItem } from "@/lib/lists/api";
 import type { ListItem, PersonRow } from "@/lib/lists/types";
 
 const STROKE = 1.75;
@@ -91,16 +92,16 @@ export default function ItemEditor({ opened, item, kind, listId, people, onClose
     },
   });
 
-  const remove = useMutation({
-    mutationFn: () =>
-      apiFetch<void>(`/api/v1/lists/${listId}/items/${item!.id}`, { method: "DELETE" }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: listKeys.feed(listId) });
-      void queryClient.invalidateQueries({ queryKey: listKeys.allRows() });
-      notifications.show({ message: "Item removed", color: "teal" });
-      onClose();
-    },
-  });
+  // Remove goes through the shared hook, NOT its own mutation (#6037).
+  //
+  // The reason is the since-feed's one blind spot: `GET /lists/{id}/items?since=`
+  // returns rows whose `updated_at` moved, and a DELETION has no row left to
+  // report. So `invalidateQueries(feed)` refetches the same `?since=` delta, the
+  // deleted item is absent from it, `mergeItems` keeps what it already has — and
+  // the row stays on screen until a full read happens for some other reason.
+  // `useRemoveItem` removes the row from the feed cache itself (and puts it
+  // back on error), which is the only thing that can make a deleted row go.
+  const remove = useRemoveItem();
 
   return (
     <ResponsiveModal opened={opened} onClose={onClose} title={item ? "Edit item" : "Add item"}>
@@ -222,7 +223,17 @@ export default function ItemEditor({ opened, item, kind, listId, people, onClose
           {item && (
             <button
               type="button"
-              onClick={() => remove.mutate()}
+              onClick={() =>
+                remove.mutate(
+                  { listId, itemId: item.id },
+                  {
+                    onSuccess: () => {
+                      notifications.show({ message: "Item removed", color: "teal" });
+                      onClose();
+                    },
+                  },
+                )
+              }
               disabled={remove.isPending}
               className="mr-auto inline-flex min-h-11 items-center gap-1.5 rounded-token-sm px-2 text-sm font-semibold text-danger disabled:opacity-50"
             >
