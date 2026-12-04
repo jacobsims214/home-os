@@ -33,7 +33,12 @@ const HOUSEHOLDS = (role: string) => ({
 
 const SUBJECTS = {
   properties: [{ id: "p1", name: "Maple Street" }],
-  assets: [{ id: "a1", name: "Furnace" }],
+  // a1 is in this house, a2 in another: the picker (#6035) groups the task's
+  // own property first and still offers the rest.
+  assets: [
+    { id: "a1", name: "Furnace", property_id: "p1" },
+    { id: "a2", name: "Water heater", property_id: "p2" },
+  ],
   vehicles: [{ id: "v1", year: 2019, make: "Honda", model: "Odyssey EX-L" }],
 };
 
@@ -103,6 +108,15 @@ async function stubMaintenance(
   await page.route("**/bff/properties**", (route) => route.fulfill({ json: { data: SUBJECTS.properties } }));
   await page.route("**/bff/assets**", (route) => route.fulfill({ json: { data: SUBJECTS.assets } }));
   await page.route("**/bff/vehicles**", (route) => route.fulfill({ json: { data: SUBJECTS.vehicles } }));
+  // The detail page (#6035) also reads schedules, vendors, notes and files.
+  await page.route("**/bff/maintenance/schedules**", (route) =>
+    route.fulfill({
+      json: { data: [{ id: "s1", name: "Furnace filter, every 90 days", rrule: "FREQ=DAILY;INTERVAL=90" }] },
+    }),
+  );
+  await page.route("**/bff/vendors**", (route) => route.fulfill({ json: { data: [] } }));
+  await page.route("**/bff/notes**", (route) => route.fulfill({ json: { data: [] } }));
+  await page.route("**/bff/files**", (route) => route.fulfill({ json: { data: [] } }));
   return { writes };
 }
 
@@ -319,5 +333,165 @@ test.describe("maintenance: a finished task never reads as overdue", () => {
     // the skipped one was completed.
     await expect(page.getByTestId("maintenance-page")).toContainText("Nothing left to do");
     await snap(page, testInfo, "maintenance-done-not-overdue-390");
+  });
+});
+
+// ── one task: open, edit, attach, complete, delete (#6035) ────
+//
+// Before #6035 the board was the whole feature: no /maintenance/[id] route and
+// no link to one, so the war-game's "Change HVAC filter" could not be opened,
+// let alone attached to the furnace it is about (asset_id: null while its
+// description said "recurring every 90 days").
+
+const FILTER_TASK = task({
+  id: "m-hvac",
+  name: "Replace HVAC filter",
+  description: "Recurring every 90 days",
+  property_id: "p1",
+  asset_id: null,
+  schedule_id: "s1",
+  due_date: "2026-12-10T12:00:00Z",
+});
+
+test.describe("maintenance task detail", () => {
+  test.beforeEach(() => onlyOn("phone"));
+
+  test("390: a row opens the task, an asset is attached, and the schedule is named", async ({
+    loggedInPage: page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tasks: Array<Record<string, unknown>> = [{ ...FILTER_TASK }];
+    const { writes } = await stubMaintenance(page, {
+      tasks,
+      onPatch: (body) => {
+        if (typeof body.asset_id === "string" && body.asset_id)
+          tasks[0] = { ...tasks[0], asset_id: body.asset_id };
+      },
+    });
+
+    // The board links to the task: this is the route that did not exist.
+    await page.goto("/dashboard/maintenance");
+    // The phone list's row (the kanban's card is also in the DOM, CSS-hidden).
+    await page
+      .getByTestId("upkeep-list")
+      .locator('[data-task-link="m-hvac"]')
+      .click();
+    await expect(page).toHaveURL(/\/dashboard\/maintenance\/m-hvac$/, { timeout: 30_000 });
+
+    // Its fields, and the schedule it repeats from.
+    await expect(
+      page.getByRole("heading", { name: "Replace HVAC filter" }),
+    ).toBeVisible();
+    await expect(page.getByText("Recurring every 90 days")).toBeVisible();
+    await expect(page.locator("[data-task-schedule]").first()).toContainText(
+      "Furnace filter, every 90 days",
+    );
+    // It has no asset yet: the detail page says so rather than showing a uuid.
+    await expect(page.locator("[data-task-subject]")).toHaveAttribute(
+      "data-task-subject",
+      "property",
+    );
+
+    // Edit -> pick the furnace (in this house) from the family's assets.
+    await page
+      .getByRole("button", { name: /Actions for Replace HVAC filter/ })
+      .click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    // The task's subject is the property, so the editor starts on "A property";
+    // one subject only, so attaching the furnace means choosing the type.
+    await page.getByLabel("Type").click();
+    await page.getByRole("option", { name: "A thing (asset)" }).click();
+    const assetPicker = page.getByLabel("Asset");
+    await expect(assetPicker).toBeVisible();
+    await assetPicker.click();
+    const option = page.getByRole("option", { name: /Furnace/ });
+    await expect(option).toBeVisible();
+    // The other house's thing is offered too, grouped, never filtered out.
+    await expect(
+      page.getByRole("option", { name: /Water heater/ }),
+    ).toBeVisible();
+    await option.click();
+    await page.getByRole("button", { name: "Save" }).click();
+
+    await expect
+      .poll(() => writes.length, { message: "the edit was sent" })
+      .toBeGreaterThan(0);
+    const patch = writes.find((w) => w.method === "PATCH")!;
+    expect(patch.url).toContain("/maintenance/tasks/m-hvac");
+    expect(patch.body.asset_id).toBe("a1");
+    // The asset derives its property; the old one is cleared with "".
+    expect(patch.body.property_id).toBe("");
+    expect(patch.body.name).toBe("Replace HVAC filter");
+    expect("status" in patch.body).toBe(false);
+
+    await expect(page.locator("[data-task-subject]")).toHaveAttribute(
+      "data-task-subject",
+      "asset",
+    );
+    await expect(page.locator("[data-task-subject]")).toContainText("Furnace");
+    await expectNoHorizontalOverflow(page);
+    await snap(page, testInfo, "maintenance-task-detail-390", true);
+    expect(await seriousAxe(page), "critical/serious axe violations").toEqual(
+      [],
+    );
+  });
+
+  test("390: a viewer opens the task and can change nothing", async ({
+    loggedInPage: page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { writes } = await stubMaintenance(page, {
+      role: "viewer",
+      tasks: [FILTER_TASK],
+    });
+
+    await page.goto("/dashboard/maintenance/m-hvac");
+    await expect(
+      page.getByRole("heading", { name: "Replace HVAC filter" }),
+    ).toBeVisible();
+    // No Edit in the actions menu, no Mark done, and nothing written.
+    await page
+      .getByRole("button", { name: /Actions for Replace HVAC filter/ })
+      .click();
+    await expect(page.getByRole("menuitem", { name: "Edit" })).toHaveCount(0);
+    // Delete is ActWrite too: a viewer gets no menu item for it.
+    await expect(page.getByRole("menuitem", { name: "Delete" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Mark done" })).toHaveCount(
+      0,
+    );
+    expect(writes).toEqual([]);
+    // Not a money surface, like the board.
+    await expect(page.getByTestId("maintenance-task-detail")).not.toContainText(
+      /\$\d/,
+    );
+    await snap(page, testInfo, "maintenance-task-viewer-390");
+  });
+
+  test("390: Mark done PATCHes status and Delete removes the task", async ({
+    loggedInPage: page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tasks: Array<Record<string, unknown>> = [{ ...FILTER_TASK }];
+    const { writes } = await stubMaintenance(page, { tasks });
+
+    await page.goto("/dashboard/maintenance/m-hvac");
+    await page.getByRole("button", { name: "Mark done" }).click();
+    await expect
+      .poll(() => writes.length, { message: "the completion was sent" })
+      .toBeGreaterThan(0);
+    const done = writes.find((w) => w.body.status === "done")!;
+    expect(done.method).toBe("PATCH");
+    expect(done.url).toContain("/maintenance/tasks/m-hvac");
+
+    // Delete: the menu item opens the confirm, and the DELETE is sent.
+    await page.getByRole("button", { name: /Actions for/ }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await page.getByRole("button", { name: "Delete task" }).click();
+    await expect
+      .poll(() => writes.some((w) => w.method === "DELETE"), {
+        message: "the delete was sent",
+      })
+      .toBe(true);
   });
 });

@@ -29,6 +29,7 @@
  * the foot of the page).
  */
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import {
   closestCorners,
@@ -76,7 +77,9 @@ const ICON_STROKE = 1.75;
 
 type Status = MaintenanceTask["status"];
 
-async function fetchMaintenanceTasks(): Promise<MaintenanceTask[]> {
+// Exported for the task detail page (#6035): it reads this same list under
+// this same key, so the two must share one function, not two copies.
+export async function fetchMaintenanceTasks(): Promise<MaintenanceTask[]> {
   const res = await apiFetch<{ data: MaintenanceTask[] }>("/api/v1/maintenance/tasks");
   return res.data;
 }
@@ -312,14 +315,19 @@ function TaskRow({
       </button>
 
       <div className="min-w-0 flex-1">
-        <b
+        {/* The name opens the task (#6035): before that there was no way to
+            edit a task's details or attach it to its asset. It is a link, not
+            the whole row, so the 44px checkbox and the menu keep their taps. */}
+        <Link
+          href={`/dashboard/maintenance/${task.id}`}
+          data-task-link={task.id}
           className={[
-            "block text-[15px] font-semibold leading-snug",
+            "block text-[15px] font-semibold leading-snug underline-offset-2 hover:underline",
             done ? "font-medium text-ink-3 line-through" : "text-ink",
           ].join(" ")}
         >
           {task.name}
-        </b>
+        </Link>
         {subject.parts.length > 0 && (
           <span className="flex items-center gap-1 text-[13px] leading-snug text-ink-3">
             {subject.kind === "vehicle" ? (
@@ -425,7 +433,16 @@ function KanbanCard({
     >
       {/* Only this block drags: a tap on the buttons must never start a drag. */}
       <div {...attributes} {...listeners} className="cursor-grab touch-none active:cursor-grabbing">
-        <b className="block text-sm font-semibold leading-snug text-ink">{task.name}</b>
+        {/* A Link, not a handler: the card body is a drag handle (touch-none),
+            so opening a task is a tap on its name, and dragging still works
+            anywhere else on the card. */}
+        <Link
+          href={`/dashboard/maintenance/${task.id}`}
+          data-task-link={task.id}
+          className="block text-sm font-semibold leading-snug text-ink underline-offset-2 hover:underline"
+        >
+          {task.name}
+        </Link>
         {subject.parts.length > 0 && (
           <span className="mt-0.5 block truncate text-[12px] text-ink-3">{subject.parts.join(" · ")}</span>
         )}
