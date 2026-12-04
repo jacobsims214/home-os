@@ -232,9 +232,9 @@ export default function AssetDetailPage() {
               >
                 {room.name}
               </Link>
-            ) : asset.room_id ? (
-              "Not in a room"
             ) : (
+              // Either the asset has no room, or it names one this property's
+              // room list did not return. Both read the same: not in a room.
               "Not in a room"
             )}
           </Row>
