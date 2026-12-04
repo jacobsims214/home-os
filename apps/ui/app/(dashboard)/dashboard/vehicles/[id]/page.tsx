@@ -23,10 +23,14 @@
  * There is no odometer column in the API (apps/api/internal/vehicle/model.go),
  * so the summary shows value, plate, colour and the registration month rather
  * than a mileage the page cannot read.
+ *
+ * Delete (#6027): the API has DELETE /vehicles/:id, and the layout's actions
+ * menu only grows a Delete item when onDelete is passed, so the page owns the
+ * mutation and the confirm dialog (same shape as assets/[id]).
  */
 
 import { useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Skeleton } from "@mantine/core";
@@ -35,6 +39,7 @@ import { IconAlertTriangle, IconCar } from "@tabler/icons-react";
 import { apiFetch } from "@/lib/api";
 import { maintenanceKeys, vehicleKeys } from "@/lib/query-keys";
 import { TextInput } from "@/components/ui";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import DetailPageLayout from "@/components/layout/DetailPageLayout";
 import LinkedFinances from "@/components/finance/LinkedFinances";
 import { formatUsd, toNumber } from "@/components/property/property-finance";
@@ -144,9 +149,11 @@ export default function VehicleDetailPage() {
   const params = useParams<{ id: string }>();
   const vehicleId = params.id;
   const queryClient = useQueryClient();
+  const router = useRouter();
 
   const [isEditing, setIsEditing] = useState(false);
   const [editValues, setEditValues] = useState<Record<string, string>>({});
+  const [showDelete, setShowDelete] = useState(false);
 
   const vehicleQuery = useQuery({
     queryKey: vehicleKeys.detail(vehicleId),
@@ -181,6 +188,21 @@ export default function VehicleDetailPage() {
     },
     onError: (err: Error) =>
       notifications.show({ title: "Save failed", message: err.message, color: "red" }),
+  });
+
+  // DELETE /api/v1/vehicles/:id answers 204. Back to the list once it lands:
+  // the detail no longer exists, so staying here would show a 404.
+  const remove = useMutation({
+    mutationFn: () => apiFetch<void>(`/api/v1/vehicles/${vehicleId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: vehicleKeys.all });
+      notifications.show({ message: "Deleted", color: "teal" });
+      router.push("/dashboard/vehicles");
+    },
+    onError: (err: Error) => {
+      setShowDelete(false);
+      notifications.show({ title: "Delete failed", message: err.message, color: "red" });
+    },
   });
 
   const vehicle = vehicleQuery.data?.data;
@@ -307,7 +329,13 @@ export default function VehicleDetailPage() {
   // ── Read mode ──────────────────────────────────────────────
 
   return (
-    <DetailPageLayout entityType="vehicle" entityId={vehicleId} title={title} onEdit={startEditing}>
+    <DetailPageLayout
+      entityType="vehicle"
+      entityId={vehicleId}
+      title={title}
+      onEdit={startEditing}
+      onDelete={() => setShowDelete(true)}
+    >
       <div data-vehicle-detail className="min-w-0">
         {/* The car's head: icon, its name, and the plate/colour line. */}
         <div className="mb-4 flex items-center gap-3.5">
@@ -438,6 +466,17 @@ export default function VehicleDetailPage() {
           </section>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={showDelete}
+        onClose={() => setShowDelete(false)}
+        onConfirm={() => remove.mutate()}
+        title="Delete vehicle"
+        // 091: upkeep cascades (deleted with the car); loans, bills and
+        // guides are ON DELETE SET NULL, so they stay in the household.
+        message={`Delete ${title}? This also deletes its upkeep. Its loan and bills stay in the household, unlinked. This cannot be undone.`}
+        loading={remove.isPending}
+      />
     </DetailPageLayout>
   );
 }
