@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -79,6 +80,37 @@ func (h *Handler) deletePetIndex(ctx context.Context, id string) {
 
 // --- request / response types ---
 
+// dateLayout is the wire format of DATE columns, the same one people, bill and
+// asset use. pets.date_of_birth is a DATE, not a moment: a *time.Time here
+// would decode only RFC3339 ("2020-05-12T00:00:00Z") and reject the
+// "2020-05-12" the UI's date input sends, so every save of a pet with a
+// birthday was a 400 (found in #6028).
+const dateLayout = "2006-01-02"
+
+// parseDate reads an optional YYYY-MM-DD ("" or null means no date). RFC3339
+// is still accepted so a client that sent the old full-timestamp shape keeps
+// working; only the date part is kept. Surrounding space is trimmed, as every
+// other text field in the API does.
+func parseDate(s *string) (*time.Time, error) {
+	if s == nil {
+		return nil, nil
+	}
+	v := strings.TrimSpace(*s)
+	if v == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(dateLayout, v); err == nil {
+		return &t, nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return nil, err
+	}
+	y, m, d := t.Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	return &day, nil
+}
+
 // petRequest is the body of POST and PUT /api/v1/pets. PUT is a full replace.
 //
 // The vet is a family vendor: send vet_vendor_id (a vendor of another family
@@ -92,22 +124,26 @@ type petRequest struct {
 	Name        string     `json:"name"`
 	Species     *string    `json:"species"`
 	Breed       *string    `json:"breed"`
-	DateOfBirth *time.Time `json:"date_of_birth"`
+	DateOfBirth *string    `json:"date_of_birth"`
 	VetVendorID *uuid.UUID `json:"vet_vendor_id"`
 	VetName     *string    `json:"vet_name"`
 	VetPhone    *string    `json:"vet_phone"`
 	Notes       *string    `json:"notes"`
 }
 
-func (req petRequest) pet() (*Pet, VetRef) {
+func (req petRequest) pet() (*Pet, VetRef, error) {
+	dob, err := parseDate(req.DateOfBirth)
+	if err != nil {
+		return nil, VetRef{}, err
+	}
 	return &Pet{
 		Name:        req.Name,
 		Species:     req.Species,
 		Breed:       req.Breed,
-		DateOfBirth: req.DateOfBirth,
+		DateOfBirth: dob,
 		VetVendorID: req.VetVendorID,
 		Notes:       req.Notes,
-	}, VetRef{Name: req.VetName, Phone: req.VetPhone}
+	}, VetRef{Name: req.VetName, Phone: req.VetPhone}, nil
 }
 
 // petResponse: vet_name and vet_phone are the vet vendor's name and phone.
@@ -117,13 +153,22 @@ type petResponse struct {
 	Name        string     `json:"name"`
 	Species     *string    `json:"species,omitempty"`
 	Breed       *string    `json:"breed,omitempty"`
-	DateOfBirth *time.Time `json:"date_of_birth,omitempty"`
+	DateOfBirth *string    `json:"date_of_birth,omitempty"`
 	VetVendorID *string    `json:"vet_vendor_id,omitempty"`
 	VetName     *string    `json:"vet_name,omitempty"`
 	VetPhone    *string    `json:"vet_phone,omitempty"`
 	Notes       *string    `json:"notes,omitempty"`
 	CreatedAt   string     `json:"created_at"`
 	UpdatedAt   string     `json:"updated_at"`
+}
+
+// dateString formats a DATE column as YYYY-MM-DD, nil when unset.
+func dateString(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.Format(dateLayout)
+	return &s
 }
 
 func toPetResponse(p *Pet) petResponse {
@@ -138,7 +183,7 @@ func toPetResponse(p *Pet) petResponse {
 		Name:        p.Name,
 		Species:     p.Species,
 		Breed:       p.Breed,
-		DateOfBirth: p.DateOfBirth,
+		DateOfBirth: dateString(p.DateOfBirth),
 		VetVendorID: vetID,
 		VetName:     p.VetName,
 		VetPhone:    p.VetPhone,
@@ -235,7 +280,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, vet := req.pet()
+	p, vet, err := req.pet()
+	if err != nil {
+		apierr.BadRequest(w, "date_of_birth must be a date (YYYY-MM-DD)")
+		return
+	}
 
 	created, err := h.repo.Create(r.Context(), hid, p, vet)
 	if err != nil {
@@ -276,7 +325,11 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, vet := req.pet()
+	p, vet, err := req.pet()
+	if err != nil {
+		apierr.BadRequest(w, "date_of_birth must be a date (YYYY-MM-DD)")
+		return
+	}
 
 	updated, err := h.repo.Update(r.Context(), hid, id, p, vet)
 	if err != nil {

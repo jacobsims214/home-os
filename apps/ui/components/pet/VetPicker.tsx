@@ -17,6 +17,7 @@ import { IconChevronRight, IconPlus, IconStethoscope } from "@tabler/icons-react
 import { apiFetch } from "@/lib/api";
 import { ResponsiveModal, ResponsiveModalActions, TextInput } from "@/components/ui";
 import { newVetBody, vetContactsKey, VET_TRADE, type VetContact } from "./vet-utils";
+import { vendorKeys } from "@/lib/query-keys";
 
 export interface VetPickerProps {
   /** The chosen vendor id (pets.vet_vendor_id), or null for no vet. */
@@ -133,7 +134,7 @@ function VetSheet({
     mutationFn: (body: Record<string, unknown>) =>
       apiFetch<{ data: VetContact }>("/api/v1/vendors", { method: "POST", body }),
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ["vendor"] });
+      queryClient.invalidateQueries({ queryKey: vendorKeys.all });
       onPick(res.data);
     },
   });
