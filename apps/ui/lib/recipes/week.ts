@@ -125,7 +125,20 @@ export function buildWeek(start: string, meals: readonly Meal[], today: string):
   return out;
 }
 
-const SLOT_ORDER: readonly Meal["slot"][] = ["breakfast", "lunch", "dinner", "snack"];
+/**
+ * The four slots `meal_plans` allows, in the order a day happens. Mirrors the
+ * API's `validSlots` (apps/api/internal/meals/handler.go), which accepts all
+ * four on PUT|DELETE /meal-plans/{date}/{slot} — the slot editor offers every
+ * one of them, so the UI can never be narrower than the API (#6040).
+ */
+export const SLOTS: readonly Meal["slot"][] = ["breakfast", "lunch", "dinner", "snack"];
+
+const SLOT_ORDER = SLOTS;
+
+/** "Breakfast" — the slot's name for a heading or a button's label. */
+export function slotLabel(slot: Meal["slot"]): string {
+  return slot.charAt(0).toUpperCase() + slot.slice(1);
+}
 
 /** "Nov 16 – 22" or "Nov 30 – Dec 6" for the week's heading. */
 export function weekLabel(start: string): string {
