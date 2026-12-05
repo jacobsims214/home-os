@@ -74,6 +74,7 @@ import { NAV_ICON_STROKE } from "@/components/shared/nav-config";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import { canSeeFiles, canWriteFiles } from "@/lib/resource-access";
 import FileTextMarker from "@/components/files/FileTextMarker";
+import SubjectPicker, { initialSubject, type SubjectChoice } from "@/components/documents/SubjectPicker";
 import { bffPath } from "@/lib/api";
 import { useDeleteDocument, useDocument, useDocumentLinks, usePeople, useUpdateDocument } from "@/lib/documents/api";
 import {
@@ -90,6 +91,7 @@ import {
   type Expiry,
 } from "@/lib/documents/model";
 import { attachmentOf, documentLinks, metadataPatch } from "@/lib/documents/entity-links";
+import { subjectPatch } from "@/lib/documents/subjects";
 import { useHouseholdToday } from "@/lib/today/api";
 import { CategoryIcon, categoryLabel, categoryTint } from "@/components/documents/categories";
 import type { FileRecord } from "@/lib/types/api";
@@ -659,12 +661,25 @@ function MetadataForm({ file, onDone }: { file: FileRecord; onDone: () => void }
   const update = useUpdateDocument(file.id);
   const peopleQ = usePeople(true);
   const [title, setTitle] = useState(file.title ?? "");
+  // The file name is the OTHER half of "rename" (#6044): `title` is what the
+  // family reads, `name` is what comes back on download and what the OS shows
+  // in a folder. The API always accepted `name` on this PATCH; the form never
+  // sent it, so a file called IMG_2043.pdf stayed IMG_2043.pdf forever.
+  const [fileName, setFileName] = useState(file.name);
   const [category, setCategory] = useState<Category>(categoryOf(file));
   const [documentDate, setDocumentDate] = useState(file.document_date ?? "");
   const [expiresOn, setExpiresOn] = useState(file.expires_on ?? "");
   const [personId, setPersonId] = useState<string | null>(file.person_id ?? null);
   const [description, setDescription] = useState(file.description ?? "");
   const [tags, setTags] = useState<string[]>(file.tags ?? []);
+  // The subject (files.entity_type/entity_id). Seeded from the row, sent only
+  // when it changed, so a metadata edit never re-points a document by accident.
+  // The seed is kept as `initialSubjectChoice` because it is what the picker
+  // shows before anyone touches it — for a row whose kind this build cannot
+  // display, that is the family, and comparing the new choice against it (not
+  // against the row) is what stops a title edit from moving the document.
+  const [initialSubjectChoice] = useState<SubjectChoice>(() => initialSubject(file));
+  const [subject, setSubject] = useState<SubjectChoice>(initialSubjectChoice);
   const [error, setError] = useState<string | null>(null);
 
   const dateProblem = documentDate && expiresOn && expiresOn < documentDate ? "The expiry is before the document's date — check one of the two." : null;
@@ -674,7 +689,17 @@ function MetadataForm({ file, onDone }: { file: FileRecord; onDone: () => void }
       setError(dateProblem);
       return;
     }
+    if (!fileName.trim()) {
+      setError("A file needs a name.");
+      return;
+    }
     const patch = metadataPatch(file, { title, category, documentDate, expiresOn, description, personId, tags });
+    // A rename of the file itself, and a move to another subject, are their
+    // own changes: each is added only when it actually differs, so a Save that
+    // touches nothing sends nothing.
+    if (fileName.trim() && fileName.trim() !== file.name) patch.name = fileName.trim();
+    const moved = subjectPatch(initialSubjectChoice, subject);
+    if (moved) Object.assign(patch, moved);
     if (Object.keys(patch).length === 0) {
       onDone();
       return;
@@ -705,6 +730,16 @@ function MetadataForm({ file, onDone }: { file: FileRecord; onDone: () => void }
           classNames={{ input: "max-md:min-h-11 max-md:text-base" }}
           data-document-edit-title
         />
+        <TextInput
+          label="File name"
+          description="What downloads and what you see in a folder. Keep the extension."
+          value={fileName}
+          onChange={(e) => setFileName(e.currentTarget.value)}
+          error={fileName.trim() ? undefined : "A file needs a name."}
+          classNames={{ input: "max-md:min-h-11 max-md:text-base" }}
+          data-document-edit-name
+        />
+        <SubjectPicker file={file} value={subject} onChange={setSubject} disabled={update.isPending} />
         <div>
           <Text size="sm" fw={500} mb={6}>
             Category

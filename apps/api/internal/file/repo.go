@@ -456,6 +456,9 @@ func (r *Repo) UpdateOCRStatus(ctx context.Context, householdID, id uuid.UUID, o
 //     slice replaces them wholesale (empty slice clears).
 //   - The metadata fields (jsonopt.Field) are left alone unless Set; Set with a nil
 //     Value writes NULL. Category is never NULL (the handler rejects it).
+//   - EntityType/EntityID (the subject) are left alone unless EntityType is
+//     set, in which case BOTH columns are written together. They are never
+//     written to NULL: the columns are NOT NULL since 056.
 //
 // The SET clause is built dynamically so untouched columns are not
 // written (a COALESCE approach could not tell "absent" from "null", and a
@@ -497,6 +500,16 @@ func (r *Repo) UpdateFile(ctx context.Context, householdID, id uuid.UUID, p Patc
 	}
 	if p.PersonID.Set {
 		set("person_id", p.PersonID.Value)
+	}
+	// The subject moves as one unit: both columns or neither (the handler
+	// refuses a half pair), so the row can never end up naming a kind with
+	// another record's id. entity_type is the entity_kind domain, so the value
+	// is cast rather than passed as text.
+	if p.EntityType != nil {
+		args = append(args, *p.EntityType, *p.EntityID)
+		setParts = append(setParts,
+			fmt.Sprintf("entity_type = $%d::entity_kind", len(args)-1),
+			fmt.Sprintf("entity_id = $%d", len(args)))
 	}
 
 	query := fmt.Sprintf(`
