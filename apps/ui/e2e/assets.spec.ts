@@ -68,7 +68,7 @@ const ROOMS = [{ id: "r1", property_id: "p1", name: "Utility room", floor: null,
 
 async function stubAssetsApi(
   page: Page,
-  opts: { assets?: unknown[]; asset?: Record<string, unknown>; onPut?: (body: Record<string, unknown>) => void; onPost?: (body: Record<string, unknown>) => void } = {},
+  opts: { assets?: unknown[]; asset?: Record<string, unknown>; onPut?: (body: Record<string, unknown>) => void; onPost?: (body: Record<string, unknown>) => void; onDelete?: () => void } = {},
 ): Promise<void> {
   const assets = opts.assets ?? [FURNACE, MACBOOK];
   await page.route("**/bff/properties**", (route) => route.fulfill({ json: { data: PROPERTIES } }));
@@ -87,7 +87,10 @@ async function stubAssetsApi(
       opts.onPut?.(body);
       return route.fulfill({ json: { data: { ...(opts.asset ?? FURNACE), ...body } } });
     }
-    if (req.method() === "DELETE") return route.fulfill({ status: 204, body: "" });
+    if (req.method() === "DELETE") {
+      opts.onDelete?.();
+      return route.fulfill({ status: 204, body: "" });
+    }
     return route.fulfill({ json: { data: opts.asset ?? FURNACE } });
   });
   // The Resources section's own reads: empty is enough here.
@@ -352,4 +355,78 @@ test("editing sends the fields it changed and clears a room with an empty string
   expect(put!["property_id"]).toBe("p1");
   // An untouched money value is re-sent as it was read, never as "".
   expect(put!["current_value"]).toBe("4200.00");
+});
+
+test("a thing with no house still edits: the clear is an empty string, not a missing field", async ({ loggedInPage: page }) => {
+  onlyOn("phone");
+  await page.setViewportSize({ width: 390, height: 844 });
+  let put: Record<string, unknown> | null = null;
+  await stubAssetsApi(page, {
+    asset: MACBOOK,
+    onPut: (body) => {
+      put = body;
+    },
+  });
+  await page.goto("/dashboard/assets/a2");
+  const main = page.locator("main");
+
+  // Both references are NULL on the record. The page still opens on the form's
+  // own terms: the room picker is disabled until a property is chosen.
+  await expect(main.getByRole("heading", { level: 2, name: 'MacBook Pro 14"' })).toBeVisible();
+  await main.getByRole("button", { name: /Actions for MacBook/ }).click();
+  await page.getByRole("menuitem", { name: "Edit" }).click();
+  await expect(main.getByLabel("Room")).toBeDisabled();
+
+  await main.getByLabel(/Name/).fill('MacBook Pro 14" (2024)');
+  await main.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => put).not.toBeNull();
+  expect(put!["name"]).toBe('MacBook Pro 14" (2024)');
+  // updateAssetRequest: "" clears the column. An asset with neither reference
+  // sends both as "" so PUT stays a full replace of the place, not a no-op that
+  // would leave a stale property behind.
+  expect(put!["property_id"]).toBe("");
+  expect(put!["room_id"]).toBe("");
+  // A NULL money/date field is absent, never "" - "" is not a number or a date.
+  expect(put!["purchase_price"]).toBeUndefined();
+  expect(put!["purchase_date"]).toBeUndefined();
+  // A value that WAS set is re-sent as read, so the edit does not wipe it.
+  expect(put!["warranty_expiry"]).toBe("2027-08-14");
+  expect(put!["current_value"]).toBe("2400.00");
+});
+
+test("deleting a thing confirms by name, DELETEs, and returns to the list", async ({ loggedInPage: page }) => {
+  onlyOn("phone");
+  await page.setViewportSize({ width: 390, height: 844 });
+  let deleted = false;
+  await stubAssetsApi(page, {
+    onDelete: () => {
+      deleted = true;
+    },
+  });
+  await page.goto("/dashboard/assets/a1");
+  const main = page.locator("main");
+
+  await main.getByRole("button", { name: "Actions for Furnace" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+
+  // The confirm names the thing being deleted, so the dialog cannot be answered
+  // about the wrong record.
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("Delete Furnace? This cannot be undone.");
+
+  // Cancel sends no request at all.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  expect(deleted).toBe(false);
+
+  await main.getByRole("button", { name: "Actions for Furnace" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+
+  await expect.poll(() => deleted).toBe(true);
+  // A 204 is not JSON: apiFetch returns undefined for it, and the page returns
+  // to the list rather than trying to parse a body.
+  await expect(page).toHaveURL(/\/dashboard\/assets$/);
+  await expect(main.getByRole("heading", { level: 2, name: /Assets/ })).toBeVisible();
 });

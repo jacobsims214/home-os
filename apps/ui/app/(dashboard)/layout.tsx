@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import DashboardShell from "@/components/shared/DashboardShell";
+import OnboardingGate from "@/components/onboarding/OnboardingGate";
 import { REFRESH_COOKIE, SESSION_COOKIE } from "@/middleware";
 
 export const metadata = {
@@ -24,5 +25,17 @@ export default function DashboardLayout({
     redirect("/login");
   }
 
-  return <DashboardShell>{children}</DashboardShell>;
+  // Onboarding gate (#6023): a signed-in person with NO family is sent to
+  // /welcome, which until now nothing ever did. It wraps the shell rather than
+  // its content, so a newcomer never sees a shell whose every nav item belongs
+  // to a household they are not in, and every signed-in landing — /dashboard,
+  // a deep link, a bookmark, the /auth/complete hand-off — passes through it.
+  // Membership comes from GET /api/v1/me/households (the same query the shell
+  // already runs), never from the home-os-household cookie; a read that fails
+  // is "unknown" and draws Today, never /welcome (#5409).
+  return (
+    <OnboardingGate>
+      <DashboardShell>{children}</DashboardShell>
+    </OnboardingGate>
+  );
 }

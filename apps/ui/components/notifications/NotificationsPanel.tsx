@@ -66,12 +66,21 @@ export interface NotificationsPanelProps {
    * already the h2 that names the dialog, and two identical headings stack.
    */
   heading?: boolean;
+  /**
+   * Show the "See all notifications" link to the page (#5723). True in the bell
+   * sheet/popover, where this panel is a transient surface: the More sheet's
+   * Notifications row and the bell both open it, and the page is where a person
+   * goes to read the queue again later or to reach it from a deep link. False on
+   * the page itself, which would otherwise link to where you already are.
+   */
+  linkToPage?: boolean;
 }
 
 export default function NotificationsPanel({
   now,
   onNavigate,
   heading = true,
+  linkToPage = false,
 }: NotificationsPanelProps) {
   const notificationsQ = useNotifications();
   const items = notificationsOf(notificationsQ.data);
@@ -109,6 +118,21 @@ export default function NotificationsPanel({
         <EmptyState />
       ) : (
         <NotificationList items={items} now={now} onNavigate={onNavigate} />
+      )}
+
+      {/* #5723: the sheet/popover is transient (a focus trap, 240 ms of motion);
+          the page is where Back, a deep link from an agent's reply and a screen
+          reader's heading outline land. This one link is the bridge from the
+          row a person taps in the More sheet to the durable surface. It is a
+          real navigation, so it closes the sheet as it goes. */}
+      {linkToPage && (
+        <Link
+          href="/dashboard/notifications"
+          className={classes.seeAll}
+          onClick={onNavigate}
+        >
+          See all notifications
+        </Link>
       )}
     </div>
   );

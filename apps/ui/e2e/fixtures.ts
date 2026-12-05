@@ -84,7 +84,15 @@ export async function signInWithStub(
 export async function seedHouseholds(
   request: APIRequestContext,
   sid: string,
-  households: Array<{ id: string; name: string; role: string; timezone?: string; bills?: unknown[] }>,
+  households: Array<{
+    id: string;
+    name: string;
+    role: string;
+    timezone?: string;
+    // The family's default house (#6057); null/absent = none chosen.
+    default_property_id?: string | null;
+    bills?: unknown[];
+  }>,
 ): Promise<void> {
   const res = await request.post(`${stubUrl}/e2e/households`, { data: { sid, households } });
   expect(res.ok(), "seed households").toBeTruthy();

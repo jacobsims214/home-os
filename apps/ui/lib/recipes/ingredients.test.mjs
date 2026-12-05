@@ -126,3 +126,70 @@ test("groupBySection keeps first-seen order and puts Other last", () => {
   assert.deepEqual(groups[0].items.map((i) => i.name), ["garlic", "limes"]);
   assert.deepEqual(groups[2].items.map((i) => i.name), ["salt"]);
 });
+
+// ---------------------------------------------------------------------------
+// The DB contract (#6039). `recipes.ingredients` is guarded by
+// `recipe_ingredients_valid()` (packages/db/migrations/047_meals.up.sql), and a
+// violation is a 500 from a CHECK constraint — the one failure the UI can
+// actually cause. `ingredientsValid` below is a port of that SQL predicate,
+// kept in sync with the migration by hand: change one, change the other.
+//
+// The editor cannot produce free text: rows are {quantity, unit, name} boxes,
+// and the paste box parses through the same parser. Quantity may be a number, a
+// non-empty string ("a pinch") or absent; unit/section a string or absent.
+// ---------------------------------------------------------------------------
+function ingredientsValid(p) {
+  const jsonType = (v) =>
+    v === null || v === undefined ? "null"
+      : typeof v === "number" ? "number"
+      : typeof v === "string" ? "string"
+      : Array.isArray(v) ? "array"
+      : typeof v === "boolean" ? "boolean"
+      : "object";
+  if (!Array.isArray(p)) return false;
+  return !p.some(
+    (e) =>
+      jsonType(e) !== "object" ||
+      jsonType(e.name) !== "string" ||
+      String(e.name).trim() === "" ||
+      !["number", "string", "null"].includes(jsonType(e.quantity)) ||
+      !["string", "null"].includes(jsonType(e.unit)) ||
+      !["string", "null"].includes(jsonType(e.section)),
+  );
+}
+
+test("what the form saves passes recipe_ingredients_valid()", () => {
+  const saved = cleanIngredients(
+    parseIngredientLines("2 cups flour, sifted\n1½ lb Italian sausage\n3 bell peppers, sliced\na pinch salt"),
+  );
+  assert.equal(saved.length, 4);
+  assert.equal(ingredientsValid(saved), true);
+  assert.equal(ingredientsValid([]), true, "no ingredients is a valid empty array");
+});
+
+test("the ingredient JSONB survives the round trip through the form", () => {
+  // Save: form rows -> the API payload.
+  const saved = cleanIngredients(parseIngredientLines("2 cups flour\n1 red onion\n2 tbsp olive oil"));
+  // Load: JSONB out of the API, into the form's own row state (RecipeForm.toRows
+  // fills blanks with "" so every box is controlled).
+  const loaded = JSON.parse(JSON.stringify(saved)).map((i) => ({
+    name: i.name ?? "",
+    quantity: i.quantity ?? "",
+    unit: i.unit ?? "",
+    section: i.section ?? "",
+  }));
+  // Edit something, re-save unchanged: PUT replaces, so this must come back equal.
+  const resaved = cleanIngredients(loaded);
+  assert.deepEqual(resaved, saved);
+  assert.equal(ingredientsValid(resaved), true);
+});
+
+test("the editor cannot emit a free-text blob or a half-typed row", () => {
+  // The whole column is never a string: the form always sends an array.
+  assert.equal(ingredientsValid("2 cups flour"), false);
+  // A row with no name is dropped, not sent — recipe_ingredients_valid()
+  // rejects a blank name, and an empty quantity must not become "".
+  assert.deepEqual(cleanIngredients([{ name: "  ", quantity: 2 }, { name: "salt" }]), [{ name: "salt" }]);
+  // A quantity the parser couldn't number stays a string, which the DB allows.
+  assert.equal(ingredientsValid(cleanIngredients([{ name: "salt", quantity: "a pinch" }])), true);
+});

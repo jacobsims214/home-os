@@ -30,7 +30,7 @@ import { Button, Skeleton, Stack, Table } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle, IconChevronRight, IconCreditCard, IconPlus } from "@tabler/icons-react";
 import { apiFetch } from "@/lib/api";
-import { loanKeys, propertyKeys } from "@/lib/query-keys";
+import { budgetKeys, loanKeys, propertyKeys } from "@/lib/query-keys";
 import { ResponsiveModal, ResponsiveModalActions, Select, TextInput } from "@/components/ui";
 
 interface Loan {
@@ -49,6 +49,7 @@ interface Loan {
   due_day?: number | null;
   term_end?: string | null;
   account_number?: string | null;
+  budget_category_id?: string | null;
   notes?: string | null;
 }
 
@@ -164,9 +165,23 @@ const EMPTY = {
   due_day: "",
   term_months: "",
   start_date: "",
+  term_end: "",
+  account_number: "",
+  budget_category_id: "",
+  notes: "",
 };
 
-function AddLoanModal({ opened, onClose, options }: { opened: boolean; onClose: () => void; options: SubjectOption[] }) {
+function AddLoanModal({
+  opened,
+  onClose,
+  options,
+  categories,
+}: {
+  opened: boolean;
+  onClose: () => void;
+  options: SubjectOption[];
+  categories: { value: string; label: string }[];
+}) {
   const queryClient = useQueryClient();
   const [values, setValues] = useState<Record<string, string>>(EMPTY);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -246,6 +261,12 @@ function AddLoanModal({ opened, onClose, options }: { opened: boolean; onClose: 
     if (term !== undefined) body.term_months = term;
     if (dueDay !== undefined) body.due_day = dueDay;
     if (values.start_date) body.start_date = values.start_date;
+    // Migration 044 fields. An empty string clears a column; on create that is
+    // the same as leaving it out, and it keeps one shape for both forms.
+    if (values.term_end) body.term_end = values.term_end;
+    if (values.account_number.trim()) body.account_number = values.account_number.trim();
+    if (values.budget_category_id) body.budget_category_id = values.budget_category_id;
+    if (values.notes.trim()) body.notes = values.notes.trim();
     create.mutate(body);
   };
 
@@ -286,7 +307,24 @@ function AddLoanModal({ opened, onClose, options }: { opened: boolean; onClose: 
             {field("due_day", "Due day of month", { inputMode: "numeric", placeholder: "1–31" })}
             {field("term_months", "Term (months)", { inputMode: "numeric" })}
           </div>
-          {field("start_date", "Start date", { type: "date" })}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {field("start_date", "Start date", { type: "date" })}
+            {field("term_end", "Payoff date", { type: "date" })}
+          </div>
+          {field("account_number", "Account number")}
+          <Select
+            label="Budget category"
+            description="Which budget line this payment comes out of"
+            data={categories}
+            value={values.budget_category_id || null}
+            onChange={(v) => set("budget_category_id", v ?? "")}
+            placeholder="No category"
+            clearable
+            searchable={categories.length > 8}
+            comboboxProps={{ withinPortal: true }}
+            nothingFoundMessage="No budget categories yet"
+          />
+          {field("notes", "Notes")}
           {create.isError && (
             <p role="alert" className="text-sm text-danger">
               Couldn&apos;t add the loan: {create.error instanceof Error ? create.error.message : "try again"}
@@ -325,6 +363,14 @@ export default function LoansPage() {
     queryKey: ["assets", "list"],
     queryFn: () => apiFetch<{ data: Named[] }>("/api/v1/assets"),
   });
+  // The family's budget categories, for the payment's budget line. A role that
+  // cannot read them simply gets no options, never a broken form.
+  const categoriesQuery = useQuery({
+    queryKey: budgetKeys.categories(),
+    queryFn: () => apiFetch<{ data: { id: string; name: string }[] }>("/api/v1/budget/categories"),
+    staleTime: 60_000,
+    retry: false,
+  });
 
   const loans = loansQuery.data?.data ?? [];
   const options: SubjectOption[] = [
@@ -333,6 +379,7 @@ export default function LoansPage() {
     ...(assetsQuery.data?.data ?? []).map((a) => ({ value: `asset:${a.id}`, label: entityName(a), group: "Assets" })),
   ];
   const subjectOf = (l: Loan) => subjectLabel(subjectValue(l), options);
+  const categories = (categoriesQuery.data?.data ?? []).map((c) => ({ value: c.id, label: c.name }));
 
   const total = loans.reduce((sum, l) => sum + (Number(l.remaining_balance ?? l.original_amount) || 0), 0);
 
@@ -447,7 +494,7 @@ export default function LoansPage() {
         </>
       )}
 
-      <AddLoanModal opened={showAdd} onClose={() => setShowAdd(false)} options={options} />
+      <AddLoanModal opened={showAdd} onClose={() => setShowAdd(false)} options={options} categories={categories} />
     </div>
   );
 }
