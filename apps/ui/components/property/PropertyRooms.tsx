@@ -215,6 +215,7 @@ export default function PropertyRooms({
         propertyId={propertyId}
         room={openGroup?.room ?? null}
         things={openGroup?.things ?? notInARoom}
+        rooms={rooms}
         canWrite={canWrite}
         onAddThing={onAddThing}
       />

@@ -226,8 +226,11 @@ export default function AssetDetailPage() {
         <dl className="m-0 divide-y divide-line">
           <Row label="Room">
             {room ? (
+              // There is no room route (a room opens as a sheet on the property
+              // page, #4578), so this links to the property that holds it: the
+              // old /rooms/{roomId} href 404'd (#6025).
               <Link
-                href={`/dashboard/properties/${asset.property_id}/rooms/${room.id}`}
+                href={`/dashboard/properties/${asset.property_id}`}
                 className="inline-flex min-h-6 items-center gap-1 text-accent hover:underline"
               >
                 {room.name}
