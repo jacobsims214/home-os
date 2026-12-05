@@ -46,8 +46,9 @@ import { useRouter } from "next/navigation";
 import { SegmentedControl, Skeleton } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import { IconChevronLeft, IconChevronRight, IconFilter, IconPlus, IconX } from "@tabler/icons-react";
+import { IconChevronLeft, IconChevronRight, IconFilter, IconPlus, IconSettings, IconX } from "@tabler/icons-react";
 import EventSheet from "@/components/calendar/event-sheet";
+import CalendarManager from "@/components/calendar/calendar-manager";
 import EventEditor from "@/components/calendar/event-editor";
 import { AgendaView, CalendarEmpty, CalendarError, CalendarSkeleton, DayGridView, MonthView, WeekGridView } from "@/components/calendar/views";
 import {
@@ -118,6 +119,9 @@ export default function CalendarPage() {
   const [hidden, setHidden] = useState<Record<string, boolean>>({});
   const [sheet, setSheet] = useState<{ series: Series; occurrence: CalEvent } | null>(null);
   const [editing, setEditing] = useState<{ series: Series | null; occurrence: CalEvent | null } | null>(null);
+  // The calendars sheet (#6058): seeing the list and managing it used to be the
+  // same filter popover, and neither could create or rename one.
+  const [managing, setManaging] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // The week GRID is a wider-screen tool (the mockup hides it on phones): the
   // agenda covers the same week in a form a phone can read.
@@ -346,6 +350,15 @@ export default function CalendarPage() {
             aria-label="Calendar view"
             data-testid="calendar-view"
           />
+          <button
+            type="button"
+            onClick={() => setManaging(true)}
+            className="grid h-9 w-9 flex-none place-items-center rounded-token-md border border-line bg-surface text-ink-2 hover:bg-surface-2"
+            aria-label="Manage calendars"
+            data-testid="calendar-manage"
+          >
+            <IconSettings size={18} stroke={ICON_STROKE} />
+          </button>
           {calendars.length > 1 && (
             <CalendarFilter
               calendars={calendars}
@@ -502,6 +515,13 @@ export default function CalendarPage() {
       )}
 
       {/* ── overlays ─────────────────────────────────────────── */}
+      <CalendarManager
+        opened={managing}
+        onClose={() => setManaging(false)}
+        calendars={calendars}
+        canWrite={canWrite}
+      />
+
       <EventSheet
         opened={!!sheet}
         onClose={() => setSheet(null)}

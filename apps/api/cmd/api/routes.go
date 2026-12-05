@@ -165,6 +165,12 @@ func registerProtectedRoutes(r chi.Router, d protectedDeps) {
 	calendarHandler := calendar.NewHandler(calendarRepo)
 	r.Get("/api/v1/calendars", calendarHandler.ListCalendars)
 	r.Post("/api/v1/calendars", calendarHandler.CreateCalendar)
+	// Rename and delete a calendar. Both refuse the bills and maintenance
+	// calendars with a 409 that says where they ARE changed (Money, Upkeep):
+	// they mirror another feature, so a delete would lose its sync target or
+	// be undone by the next sync (calendar.SystemCalendarReason).
+	r.Patch("/api/v1/calendars/{id}", calendarHandler.RenameCalendar)
+	r.Delete("/api/v1/calendars/{id}", calendarHandler.DeleteCalendar)
 	r.Get("/api/v1/calendars/events", calendarHandler.ListAllEvents)
 	r.Get("/api/v1/calendars/{id}/events", calendarHandler.ListEvents)
 	r.Post("/api/v1/calendars/{id}/events", calendarHandler.CreateEvent)

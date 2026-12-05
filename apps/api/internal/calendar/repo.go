@@ -156,7 +156,10 @@ func (r *Repo) ListCalendars(ctx context.Context, householdID uuid.UUID, role st
 	return cals, nil
 }
 
-// CreateCalendar inserts a new calendar. propertyID can be nil for household-wide calendars.
+// CreateCalendar inserts a new calendar. propertyID can be nil for
+// household-wide calendars. The type must be one of ValidCalendarType's: the
+// caller checks it so a bad type is a 400 naming the allowed kinds, not a
+// 23514 from the enum.
 func (r *Repo) CreateCalendar(ctx context.Context, householdID uuid.UUID, name, calType, color string, propertyID *uuid.UUID) (*Calendar, error) {
 	uid := uuid.New().String()
 	var c Calendar
@@ -170,6 +173,141 @@ func (r *Repo) CreateCalendar(ctx context.Context, householdID uuid.UUID, name, 
 		return nil, fmt.Errorf("create calendar: %w", err)
 	}
 	return &c, nil
+}
+
+// calendarTypes is the calendars.type enum (packages/db/migrations/012) minus
+// the ones only a sync worker creates. The two SYSTEM kinds, bills and
+// maintenance, mirror Money's bills and Upkeep's maintenance tasks: their
+// events are written by that feature's repo, so neither is offered here. See
+// IsSystemCalendarType.
+var calendarTypes = map[string]bool{
+	"family":     true,
+	"vehicles":   true,
+	"properties": true,
+	"custom":     true,
+}
+
+// ValidCalendarType reports whether a create may use typ. bills and
+// maintenance are refused: a second Bills calendar would sit beside the one
+// every bill mirror is written to, empty and confusing.
+func ValidCalendarType(typ string) bool { return calendarTypes[typ] }
+
+// IsSystemCalendarType reports whether typ is a calendar kind the household
+// does not create, rename or delete: bills and maintenance exist only as the
+// mirror of Money and Upkeep. Renaming one would move the name under the
+// feature that owns it and break CalDAV clients pointed at it; deleting one
+// would either lose the sync target (maintenance lookup below) or have the
+// next bill sync make it again.
+func IsSystemCalendarType(typ string) bool {
+	return typ == "bills" || typ == "maintenance"
+}
+
+// SystemCalendarReason is the sentence the API returns and the UI shows when a
+// rename or delete of a system calendar is refused, so the refusal explains
+// itself and names where the person CAN change what they were looking at.
+func SystemCalendarReason(typ string) string {
+	switch typ {
+	case "bills":
+		return "The Bills calendar belongs to Money: its entries are your bills. Change a bill in Money, or make a custom calendar for other dates."
+	case "maintenance":
+		return "The Maintenance calendar belongs to Upkeep: its entries are your maintenance tasks. Change a task in Upkeep, or make a custom calendar for other dates."
+	default:
+		return "This calendar is kept by another part of Home OS, so it can't be renamed or deleted here."
+	}
+}
+
+// ErrCalendarNotFound is returned when the calendar is missing, belongs to
+// another household, or the caller's role may not see it. The handler answers
+// 404 for all three, as GetCalendarByIDForHousehold does, so an attacker
+// cannot tell "no such calendar" from "not yours" or "not for you".
+var ErrCalendarNotFound = errors.New("calendar not found")
+
+// ErrSystemCalendar is returned for a write that would change a system
+// calendar's identity (bills/maintenance). See SystemCalendarReason.
+var ErrSystemCalendar = errors.New("system calendar")
+
+// RenameCalendar sets a calendar's name. A system calendar is refused with
+// ErrSystemCalendar and a calendar the role cannot see is ErrCalendarNotFound:
+// the same visibility rule ListCalendars applies, so a housesitter cannot
+// rename what they cannot list.
+func (r *Repo) RenameCalendar(ctx context.Context, householdID, calendarID uuid.UUID, role, name string) (*Calendar, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("rename calendar: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var typ string
+	err = tx.QueryRow(ctx,
+		`SELECT c.type::text FROM calendars c
+		 WHERE c.id = $1 AND c.household_id = $2 AND `+calendarVisibleSQL("$3")+`
+		 FOR UPDATE`,
+		calendarID, householdID, role).Scan(&typ)
+	if err == pgx.ErrNoRows {
+		return nil, ErrCalendarNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("rename calendar: read: %w", err)
+	}
+	if IsSystemCalendarType(typ) {
+		return nil, ErrSystemCalendar
+	}
+
+	// The ctag bump is what tells a phone calendaring against this calendar
+	// (CalDAV) that its display name changed; without it the phone keeps
+	// showing the old name until something else moves the collection.
+	var c Calendar
+	err = tx.QueryRow(ctx,
+		`UPDATE calendars SET name = $2, ctag = gen_random_uuid()::text, updated_at = NOW()
+		 WHERE id = $1 AND household_id = $3
+		 RETURNING id, household_id, property_id, name, type, COALESCE(color,'#6366f1'), created_at, updated_at`,
+		calendarID, name, householdID,
+	).Scan(&c.ID, &c.HouseholdID, &c.PropertyID, &c.Name, &c.Type, &c.Color, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("rename calendar: update: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("rename calendar: commit: %w", err)
+	}
+	return &c, nil
+}
+
+// DeleteCalendar removes a calendar and, by ON DELETE CASCADE on
+// calendar_objects (migration 013), its stored events. A system calendar is
+// refused with ErrSystemCalendar: bills and maintenance mirror another part of
+// Home OS, so deleting one loses their sync target or is undone by the next
+// sync, and the honest way to stop SEEING one is the calendar filter on the
+// calendar page, not a delete.
+func (r *Repo) DeleteCalendar(ctx context.Context, householdID, calendarID uuid.UUID, role string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("delete calendar: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var typ string
+	err = tx.QueryRow(ctx,
+		`SELECT c.type::text FROM calendars c
+		 WHERE c.id = $1 AND c.household_id = $2 AND `+calendarVisibleSQL("$3")+`
+		 FOR UPDATE`,
+		calendarID, householdID, role).Scan(&typ)
+	if err == pgx.ErrNoRows {
+		return ErrCalendarNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("delete calendar: read: %w", err)
+	}
+	if IsSystemCalendarType(typ) {
+		return ErrSystemCalendar
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM calendars WHERE id = $1 AND household_id = $2`, calendarID, householdID); err != nil {
+		return fmt.Errorf("delete calendar: delete: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("delete calendar: commit: %w", err)
+	}
+	return nil
 }
 
 // EventRange is an optional listing window. When both bounds are set,

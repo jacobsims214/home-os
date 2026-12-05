@@ -140,6 +140,33 @@ export function canWriteIn(cal: Pick<CalendarRow, "type"> | null | undefined): b
 }
 
 /**
+ * The system calendars: their NAME and their existence belong to the feature
+ * that fills them (bills -> Money, maintenance -> Upkeep). A person renames or
+ * deletes the others, but these two are refused, and the refusal says where
+ * the thing they were looking at IS changed — that is the difference between a
+ * guard and a dead end.
+ */
+export const SYSTEM_CALENDAR_TYPES = ["bills", "maintenance"] as const;
+
+/** True when the calendar's name and existence are another feature's. */
+export function isSystemCalendar(cal: Pick<CalendarRow, "type"> | null | undefined): boolean {
+  if (!cal) return false;
+  return (SYSTEM_CALENDAR_TYPES as readonly string[]).includes(cal.type);
+}
+
+/** Why a system calendar cannot be renamed or deleted, in the words the dialog shows. */
+export function systemCalendarReason(type: string): string {
+  switch (type) {
+    case "bills":
+      return "The Bills calendar belongs to Money: its entries are your bills. Change a bill in Money, or make a custom calendar for other dates.";
+    case "maintenance":
+      return "The Maintenance calendar belongs to Upkeep: its entries are your maintenance tasks. Change a task in Upkeep, or make a custom calendar for other dates.";
+    default:
+      return "This calendar is kept by another part of Home OS, so it can't be renamed or deleted here.";
+  }
+}
+
+/**
  * Why an event is read-only here, in the words the sheet shows. Empty when it
  * is editable in this page.
  */
