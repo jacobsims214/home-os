@@ -194,10 +194,15 @@ export function activityFilterSummary(
   f: ActivityFilters,
   people: readonly { id: string; display_name: string; user_id?: string | null }[],
 ): { subject: string; actor: string | null } {
+  // A kind this build has no label for (a URL naming an old or a role-hidden
+  // kind) still narrows the feed, so the summary must not say "every kind".
+  const named = !f.entityType || ACTIVITY_ENTITY_KINDS.some((k) => k.value === f.entityType);
   const subject = isRecordTrail(f)
     ? "One record's trail"
     : f.entityType
-      ? "One kind of record"
+      ? named
+        ? "One kind of record"
+        : "One kind of record (not in this list)"
       : "Every kind of record";
   if (!f.member) return { subject, actor: null };
   return { subject, actor: memberLabel(f.member, people) ?? "one member" };

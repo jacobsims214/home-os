@@ -162,4 +162,7 @@ test("the summary says what is in force, and never hides a filter it cannot name
     subject: "Every kind of record",
     actor: "one member",
   });
+  // A kind this build has no label for still narrows the feed; saying "every
+  // kind" would be a lie about a filtered view.
+  assert.equal(activityFilterSummary({ entityType: "membership" }, people).subject, "One kind of record (not in this list)");
 });

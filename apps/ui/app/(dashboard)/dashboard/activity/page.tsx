@@ -113,7 +113,6 @@ function ActivityPageBody() {
   };
   const { entityType, entityId, member } = filters;
   const filtered = hasActivityFilter(filters);
-  // Read-only, and it stays that way: nothing on this page writes activity_log.
   // Three states, not two: the role is unknown (GET /me/households in flight),
   // known and allowed, or known and refused. Only the last one is the
   // "not your access" message — telling a viewer they may not read the feed
@@ -165,8 +164,12 @@ function ActivityPageBody() {
   // The select shows a choice only when it has a label for it. A `member` the
   // people list does not answer (still loading, a user id, a person since
   // removed) is still applied by the API — the summary line below says so —
-  // rather than printing a raw uuid in the control.
+  // rather than printing a raw uuid in the control. The kind select follows the
+  // same rule: a kind this role is not offered (a URL naming `membership`, or
+  // one a later build added) must not print as a bare word in a control that
+  // cannot re-select it.
   const actorValue = member && actorChoices.some((o) => o.value === member) ? member : null;
+  const kindValue = entityType && kindChoices.some((o) => o.value === entityType) ? entityType : null;
 
   return (
     <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-4 pb-8 pt-4 md:px-6 md:pt-6">
@@ -201,7 +204,7 @@ function ActivityPageBody() {
             aria-label="What kind of record"
             placeholder="Everything"
             data={kindChoices}
-            value={entityType ?? null}
+            value={kindValue}
             onChange={(v) => go(withEntityKind(filters, v))}
             clearable
             searchable={kindChoices.length > 8}
