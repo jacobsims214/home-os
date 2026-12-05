@@ -158,6 +158,57 @@ func ValidCategory(c string) bool {
 	return false
 }
 
+// SubjectKinds is the set of entity kinds a document may be FILED AGAINST
+// (files.entity_type) and that this API will accept on a re-point. It is a
+// subset of the database's entity_kind domain (070), which is wider, and the
+// omissions are deliberate:
+//
+//   - "secret": files attached to a credential are hidden from viewers and
+//     from anyone without secrets read (#4689, #4775). Letting a PATCH move a
+//     document onto a credential would be a way to make it vanish for a
+//     housemate, and a way to probe which secret ids exist (404 vs 400).
+//   - "file", "note": a document filed against another document or a note is
+//     a LINK, not a subject — that is document_links' job, and it is a
+//     separate object.
+//   - "document_link", "calendar", "calendar_event", "budget", "list",
+//     "recipe", "meal_plan", "guide", "maintenance_schedule": the database
+//     accepts them, but a document filed against one has no page to be shown
+//     on, so the family has no way to find it there.
+//   - "room": accepted here, but NOT offered by the UI's picker. A room can
+//     only be listed through its property (/properties/{id}/rooms), so a
+//     two-step kind-then-record picker cannot fill it. The API still accepts
+//     it so a document the agent filed against a room can be moved AWAY from
+//     it (and back, by an API client that can list rooms); the UI's list omits
+//     it and lib/documents/subjects.test.mjs asserts that difference.
+//
+// "household" is included: it is the family-level subject, and re-pointing a
+// document BACK to the family (from a vehicle it was wrongly filed against) is
+// exactly the correction this endpoint exists for.
+var SubjectKinds = []string{
+	EntityTypeHousehold,
+	EntityTypeProperty,
+	"room",
+	EntityTypeAsset,
+	EntityTypeVehicle,
+	EntityTypePet,
+	EntityTypeVendor,
+	EntityTypeBill,
+	"loan",
+	EntityTypeMaintenance,
+	"person",
+}
+
+// ValidSubjectKind reports whether kind may be a document's subject. See
+// SubjectKinds for why the list is narrower than entity_kind.
+func ValidSubjectKind(kind string) bool {
+	for _, v := range SubjectKinds {
+		if v == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // EntityTypeSecret is a file attached to a credential. Such files are
 // hidden from roles that cannot read credentials (viewer, #4689).
 const EntityTypeSecret = "secret"
@@ -185,6 +236,14 @@ type FileBlob struct {
 // semantics (nil = unchanged, tags replace wholesale); the metadata fields
 // use jsonopt.Field so a client can clear them with null. Category cannot be cleared
 // (the column is NOT NULL): null is rejected by the handler.
+//
+// EntityType/EntityID are the document's SUBJECT (files.entity_type,
+// files.entity_id): the one record it is filed against. Unlike the metadata
+// fields they are not clearable — both columns are NOT NULL since migration
+// 056 — so they are pointers with "absent = keep" semantics only, and a caller
+// that names one must name both (handler.go's subjectPatch). Moving a document
+// is a real family need: a receipt filed against the wrong vehicle should be
+// re-pointed, not re-uploaded.
 type Patch struct {
 	Name         *string
 	Tags         []string
@@ -194,12 +253,15 @@ type Patch struct {
 	ExpiresOn    jsonopt.Field[string]
 	Description  jsonopt.Field[string]
 	PersonID     jsonopt.Field[uuid.UUID]
+	EntityType   *string
+	EntityID     *uuid.UUID
 }
 
 // Empty reports whether the patch changes nothing.
 func (p *Patch) Empty() bool {
 	return p.Name == nil && p.Tags == nil && !p.Title.Set && !p.Category.Set &&
-		!p.DocumentDate.Set && !p.ExpiresOn.Set && !p.Description.Set && !p.PersonID.Set
+		!p.DocumentDate.Set && !p.ExpiresOn.Set && !p.Description.Set && !p.PersonID.Set &&
+		p.EntityType == nil && p.EntityID == nil
 }
 
 // ListFilter narrows ListFiles. Zero values mean "no filter".

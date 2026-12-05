@@ -55,6 +55,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"home-os/api/internal/auth"
 	"home-os/api/internal/middleware"
@@ -110,6 +111,7 @@ func (h *Handler) WithSearch(idx SearchIndex) *Handler {
 // updateFileRequest is the JSON body for PATCH /api/v1/files/{id}. Every
 // field is optional; omitted fields are left unchanged. The metadata fields
 // accept null to clear (except category).
+//
 type updateFileRequest struct {
 	Name         *string                  `json:"name,omitempty"`
 	Tags         []string                 `json:"tags,omitempty"`
@@ -119,6 +121,45 @@ type updateFileRequest struct {
 	ExpiresOn    jsonopt.Field[string]    `json:"expires_on"`
 	Description  jsonopt.Field[string]    `json:"description"`
 	PersonID     jsonopt.Field[uuid.UUID] `json:"person_id"`
+
+	// The document's subject: the one record it is filed against. Both or
+	// neither, and neither column is nullable (056), so these are pointers
+	// with "absent = keep" semantics — a null is a 400, not a clear.
+	EntityType *string    `json:"entity_type,omitempty"`
+	EntityID   *uuid.UUID `json:"entity_id,omitempty"`
+}
+
+// subjectPatch turns a request's entity_type/entity_id into the Patch fields,
+// or reports why it can't. A document's subject is all-or-nothing: naming only
+// one half would leave the row pointing at a record the caller did not choose.
+//
+// The kind is checked here against SubjectKinds so a typo is a 400 naming the
+// kinds a document can be filed against, rather than the database's
+// "invalid entity_type" or a 404 that reads as if the document were missing.
+// Whether the record EXISTS in this household is the database's call:
+// files_enforce_entity_owner (038) raises foreign_key_violation for another
+// family's row, which updateFile maps to a 400 on this endpoint.
+func subjectPatch(entityType *string, entityID *uuid.UUID) (string, uuid.UUID, string) {
+	if entityType == nil && entityID == nil {
+		return "", uuid.Nil, ""
+	}
+	if entityType == nil || entityID == nil {
+		return "", uuid.Nil, "entity_type and entity_id must be sent together"
+	}
+	kind := strings.TrimSpace(*entityType)
+	if !ValidSubjectKind(kind) {
+		return "", uuid.Nil, "invalid entity_type: a document can be filed against " + strings.Join(SubjectKinds, ", ")
+	}
+	return kind, *entityID, ""
+}
+
+// isForeignKeyViolation reports whether err is the database refusing a
+// reference to a row that does not exist — for a re-point, the target subject
+// being missing or belonging to another family (038's enforce_entity_owner
+// raises exactly this code).
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
 // canSeeSecretFiles reports whether the caller may see files attached to a
@@ -526,6 +567,14 @@ func (h *Handler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 		Title: req.Title, Category: req.Category, DocumentDate: req.DocumentDate,
 		ExpiresOn: req.ExpiresOn, Description: req.Description, PersonID: req.PersonID,
 	}
+	// The subject is a move, not a metadata edit: it needs both halves and a
+	// kind a document can be filed against (see SubjectKinds).
+	if kind, subjectID, msg := subjectPatch(req.EntityType, req.EntityID); msg != "" {
+		apierr.BadRequest(w, msg)
+		return
+	} else if kind != "" {
+		p.EntityType, p.EntityID = &kind, &subjectID
+	}
 	// Reject an empty patch so the endpoint doesn't return a no-op 200 that
 	// hides caller mistakes.
 	if p.Empty() {
@@ -566,6 +615,15 @@ func (h *Handler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := h.repo.UpdateFile(r.Context(), hid, id, p)
 	if err != nil {
+		// A subject that is not a row of this household fails 038's
+		// files_enforce_entity_owner (foreign_key_violation, 23503). apierr.DB
+		// would answer 404 "referenced record not found", which on this endpoint
+		// reads as "this document is gone" — the opposite of what happened. The
+		// document is fine and nothing was written, so say that instead.
+		if p.EntityType != nil && isForeignKeyViolation(err) {
+			apierr.BadRequest(w, "No "+*p.EntityType+" with that id was found in this family; the document was not moved")
+			return
+		}
 		apierr.DB(w, err)
 		return
 	}

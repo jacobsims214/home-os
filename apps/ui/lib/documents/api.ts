@@ -30,6 +30,7 @@ import { apiFetch, ApiError, bffPath, redirectToLogin } from "@/lib/api";
 import { fileKeys } from "@/lib/query-keys";
 import type { FileRecord } from "@/lib/types/api";
 import type { Category } from "@/lib/documents/model";
+import { SUBJECT_KIND_ENDPOINTS, type SubjectKind } from "@/lib/documents/subjects";
 
 // ─── Wire shapes ─────────────────────────────────────────────
 
@@ -79,6 +80,8 @@ export const documentKeys = {
     [...fileKeys.lists(), "documents", filters.category ?? "", filters.personId ?? ""] as const,
   links: (fileId: string) => ["documents", "links", fileId] as const,
   person: (id: string) => ["people", "detail", id] as const,
+  /** The records a document can be moved to, per kind (#6044). */
+  subjectOptions: (kind: string) => ["documents", "subject-options", kind] as const,
 };
 
 // ─── Reads ───────────────────────────────────────────────────
@@ -141,6 +144,41 @@ export function useDocumentLinks(fileId: string | undefined, enabled = true) {
 }
 
 // ─── Upload ──────────────────────────────────────────────────
+
+/**
+ * The records a document can be MOVED TO, for one subject kind (#6044).
+ *
+ * `household` needs no request: the family is the subject itself, so the caller
+ * offers it as a fixed choice. Every other kind reads the list endpoint that
+ * already exists for it (SUBJECT_KIND_ENDPOINTS in lib/documents/subjects.ts) —
+ * no new route, and a refused one (a role that may read documents but not
+ * money) costs that kind's options, not the dialog.
+ *
+ * A failure is swallowed to an empty list for the same reason: the picker says
+ * "none to choose from" rather than the whole Edit sheet failing.
+ */
+export interface SubjectOptionRow {
+  id: string;
+  name?: string | null;
+  year?: number | null;
+  make?: string | null;
+  model?: string | null;
+}
+
+export function useSubjectOptions(kind: string, enabled = true) {
+  const endpoint = kind in SUBJECT_KIND_ENDPOINTS ? SUBJECT_KIND_ENDPOINTS[kind as SubjectKind] : null;
+  return useQuery({
+    queryKey: documentKeys.subjectOptions(kind),
+    queryFn: async (): Promise<SubjectOptionRow[]> => {
+      if (!endpoint) return [];
+      const res = await apiFetch<{ data: SubjectOptionRow[] }>(endpoint).catch(() => ({ data: [] }));
+      return res.data ?? [];
+    },
+    enabled: enabled && !!endpoint,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
 
 /** The metadata a person can set at upload time (all optional in the API). */
 export interface UploadMetadata {
@@ -269,6 +307,9 @@ export interface DocumentPatch {
   person_id?: string | null;
   tags?: string[];
   name?: string;
+  /** The document's subject (#6044). Both together or neither: files.entity_type/entity_id are NOT NULL. */
+  entity_type?: string;
+  entity_id?: string;
 }
 
 export function useUpdateDocument(id: string) {
