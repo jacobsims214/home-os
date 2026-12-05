@@ -242,6 +242,13 @@ function ActivityPageBody() {
               · by <b className="font-semibold text-ink-2">{filterSummary.actor}</b>
             </>
           ) : null}
+          {/* A count, and an honest one: the feed pages, so "N changes" is
+              only the total once there is no older page left. */}
+          {entries.length > 0 ? (
+            <span className="text-ink-3">
+              · {feed.hasNextPage ? `${entries.length} so far` : `${entries.length} ${entries.length === 1 ? "change" : "changes"}`}
+            </span>
+          ) : null}
         </p>
       )}
 
