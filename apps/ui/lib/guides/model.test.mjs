@@ -13,11 +13,13 @@ import {
   guideSaveBody,
   guideStepCount,
   guideSubtitle,
+  isCurrentRevision,
   isRestoreNote,
   matchesSearch,
   parseGuideSteps,
   restoreWarning,
   restoredRevisionId,
+  restoredRevisionWhen,
   revisionAuthor,
   revisionSizeLabel,
   revisionWhen,
@@ -168,6 +170,32 @@ test("the current revision is the NEWEST whose body matches - which is the resto
   assert.equal(currentRevisionId(revisions, "gone"), null);
   assert.equal(currentRevisionId(revisions, null), null);
   assert.equal(currentRevisionId([{ id: "r1" }], "x"), null, "the list carries no body: no answer, not a wrong one");
+});
+
+test("a restore's note says when the OLD text was written, not when the restore ran", () => {
+  const rev = "8f14e45f-ceea-467a-9a3e-1b0f2f0b8b1a";
+  const rows = [
+    // The restore itself is the newest row: created_at is TODAY.
+    { id: "r3", created_at: "2026-12-05T09:00:00Z" },
+    { id: rev, created_at: "2026-11-01T12:00:00Z" },
+  ];
+  assert.equal(
+    restoredRevisionWhen(`Restored revision ${rev}`, rows),
+    "2026-11-01T12:00:00Z",
+    "the age of the text, not the age of the restore",
+  );
+  assert.equal(restoredRevisionWhen(`Restored revision ${rev}`, [{ id: "r3", created_at: "2026-12-05T09:00:00Z" }]), null, "the source row is gone: no date rather than the wrong one");
+  assert.equal(restoredRevisionWhen("fixed the wifi step", rows), null, "a person's own note names no version");
+  assert.equal(restoredRevisionWhen(null, rows), null);
+});
+
+test("the current version stays current while an older one is previewed", () => {
+  const rows = [{ id: "r3" }, { id: "r2" }, { id: "r1" }];
+  // The list carries no bodies, so this is the FIRST row, full stop - and the
+  // preview selection must not change which row is current.
+  assert.equal(isCurrentRevision("r3", rows), true);
+  assert.equal(isCurrentRevision("r1", rows), false, "an older version is always restorable, preview open or not");
+  assert.equal(isCurrentRevision("r3", []), false, "an empty list has no current row");
 });
 
 test("who and when of a revision are said honestly, and never invented", () => {

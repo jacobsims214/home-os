@@ -320,6 +320,11 @@ test.describe("guides: edit and revision history (#5309)", () => {
     // A version's body is fetched only when asked for.
     await page.locator("[data-guide-revision-preview]").nth(1).click();
     await expect(page.locator("[data-guide-revision-body]")).toContainText("Pull the plug.");
+    // Reviewing an older version must NOT make it (or stop making the newest
+    // one) look restorable: the newest row is still the current version while a
+    // preview is open, so "Restore" stays on exactly the two older rows.
+    await expect(rows.nth(0)).toHaveAttribute("data-guide-revision-current", "true");
+    await expect(page.locator("[data-guide-revision-restore]")).toHaveCount(2);
     await page.getByRole("button", { name: "Close" }).click();
 
     // Restoring: the confirmation says the replaced version survives BEFORE
@@ -343,6 +348,11 @@ test.describe("guides: edit and revision history (#5309)", () => {
     await expect(page.locator(`[data-guide-revision="11111111-1111-4111-8111-111111111111"]`)).toHaveCount(1);
     await expect(rows.nth(0)).toContainText("Restored an earlier version");
     await expect(rows.nth(0)).toHaveAttribute("data-guide-revision-current", "true");
+    // The note says when the TEXT was written (Oct 20), not when the restore
+    // ran (Nov 18): "this older version is from today" is the opposite of what
+    // someone scrolling history for an old version is looking for.
+    await expect(rows.nth(0).locator("[data-guide-revision-note]")).toContainText("Oct 20, 2026");
+    await expect(rows.nth(0).locator("[data-guide-revision-note]")).not.toContainText("Nov 18, 2026");
 
     // The guide now says what the restored version said.
     expect(stub.row.body).toContain("Pull the plug.");
