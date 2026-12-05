@@ -143,6 +143,19 @@ func benchCases(f benchFixtures, today time.Time) []benchCase {
 		{"guide_update", func(i int) map[string]any {
 			return map[string]any{"guide_id": f.Guide, "body": fmt.Sprintf("Step. Revision %d.", i), "change_note": "bench"}
 		}},
+		// The knowledge base (#5502). kb_write is exercised through kb_get
+		// and kb_list rather than against a disposable doc: a doc has no
+		// delete tool, so every timed write would add a row to the measured
+		// household instead of consuming a seeded one. One path per call
+		// keeps kb_write a real upsert and stops the doc table growing by
+		// BENCH_N rows per run.
+		{"kb_get", static(map[string]any{"path": kbDocPath})},
+		{"kb_list", static(map[string]any{"prefix": "how-to"})},
+		{"kb_search", static(map[string]any{"query": "what do we do if the dog is sick at night"})},
+		{"kb_write", func(i int) map[string]any {
+			return map[string]any{"path": kbDocPath, "title": "Vet: after hours",
+				"body": fmt.Sprintf("Call the emergency vet.\n\nRevision %d.", i), "tags": []string{"pets", "bench"}}
+		}},
 		{"list_add_items", func(i int) map[string]any {
 			return map[string]any{"list_id": "grocery", "items": []any{map[string]any{"text": fmt.Sprintf("Bench item %d", i)}, "milk"}}
 		}},

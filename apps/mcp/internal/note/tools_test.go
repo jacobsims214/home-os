@@ -847,9 +847,35 @@ func TestNoteUpdate(t *testing.T) {
 
 	t.Run("the same append is accepted again after the window", func(t *testing.T) {
 		id := newNote(t, ctx, "Log", "fed the cat")
+		// The guard reads notes.updated_at and ignores an append that repeats
+		// the last line within 60 s. Backdating updated_at with a plain UPDATE
+		// no longer backdates it: migration 077 (#5508) put a BEFORE UPDATE
+		// set_updated_at trigger on every table with the column, so the row
+		// came back stamped NOW() and the append was swallowed as a duplicate
+		// (the failure main was red on). Disable that one trigger for the
+		// reset, so the test sets the age it means to set.
 		if _, err := pool.Exec(context.Background(),
-			`UPDATE notes SET body = 'fed the cat', updated_at = NOW() - interval '2 minutes' WHERE id = $1`, id); err != nil {
+			`ALTER TABLE notes DISABLE TRIGGER notes_set_updated_at`); err != nil {
+			t.Fatalf("disable updated_at trigger: %v", err)
+		}
+		_, err := pool.Exec(context.Background(),
+			`UPDATE notes SET body = 'fed the cat', updated_at = NOW() - interval '2 minutes' WHERE id = $1`, id)
+		// Re-enable before anything else runs: this pool is shared with the
+		// subtests after this one, and a trigger left off would silently
+		// weaken them.
+		if _, err2 := pool.Exec(context.Background(),
+			`ALTER TABLE notes ENABLE TRIGGER notes_set_updated_at`); err2 != nil {
+			t.Fatalf("re-enable updated_at trigger: %v", err2)
+		}
+		if err != nil {
 			t.Fatalf("reset: %v", err)
+		}
+		var at time.Time
+		if err := pool.QueryRow(context.Background(), `SELECT updated_at FROM notes WHERE id = $1`, id).Scan(&at); err != nil {
+			t.Fatalf("read back updated_at: %v", err)
+		}
+		if age := time.Since(at); age < 90*time.Second {
+			t.Fatalf("fixture is not old enough to test the window: updated_at is %v old, want > 90s", age)
 		}
 		env := update.mustOK(t, ctx, map[string]any{"note_id": id.String(), "append_text": "fed the cat"})
 		if env.Data.Body != "fed the cat\nfed the cat" {

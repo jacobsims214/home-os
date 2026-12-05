@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -122,11 +123,20 @@ func TestDomainV2Cleanup056_AlarmDedupeAndEventLink(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 0 {
 		t.Fatalf("duplicate alarm: %v (%d rows), want skipped", err, tag.RowsAffected())
 	}
-	// Family-wide rows (user_id NULL) and rows without a key are not limited.
+	// Family-wide rows (user_id NULL) and rows without a key are not limited
+	// by 056's per-member index. They ARE limited by 081
+	// (idx_notifications_dedupe_family: UNIQUE (household_id, dedupe_key) WHERE
+	// dedupe_key IS NOT NULL AND user_id IS NULL, #5500), which 056 predates,
+	// so this loop uses a distinct key per family-wide row and proves 081's
+	// rule where it used to prove its absence. A second row on the same key is
+	// refused.
 	for i := 0; i < 2; i++ {
-		mustExec(t, pool, `INSERT INTO notifications (household_id, type, title, dedupe_key) VALUES ($1, 'bill_due', 'x', 'k1')`, f.household)
+		mustExec(t, pool, `INSERT INTO notifications (household_id, type, title, dedupe_key) VALUES ($1, 'bill_due', 'x', $2)`,
+			f.household, fmt.Sprintf("family-%d", i))
 		mustExec(t, pool, `INSERT INTO notifications (household_id, user_id, type, title) VALUES ($1, $2, 'bill_due', 'x')`, f.household, user)
 	}
+	_, err = pool.Exec(ctx, `INSERT INTO notifications (household_id, type, title, dedupe_key) VALUES ($1, 'bill_due', 'x', 'family-0')`, f.household)
+	wantSQLState(t, err, sqlstateUniqueViolation)
 	_, err = pool.Exec(ctx, `INSERT INTO notifications (household_id, type, title, dedupe_key) VALUES ($1, 'bill_due', 'x', ' ')`, f.household)
 	wantSQLState(t, err, sqlstateCheckViolation)
 
