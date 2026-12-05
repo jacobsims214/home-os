@@ -344,8 +344,9 @@ test("members: a fresh invite offers Copy link, Share where available, and says 
       : route.fulfill({ status: 201, json: { data: { accept_url: `https://home.example${ACCEPT_PATH}` } } }),
   );
   // A phone has the OS share sheet; this browser has to be told it does.
+  // No ts-expect-error: `share` is optional in the DOM lib, so assigning it is
+  // legal — the directive went unused and failed `tsc --noEmit` (#6050).
   await page.addInitScript(() => {
-    // @ts-expect-error test shim
     navigator.share = async () => undefined;
   });
 
