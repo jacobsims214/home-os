@@ -76,6 +76,8 @@ type Captured = {
   posts: Record<string, unknown>[];
   puts: Record<string, unknown>[];
   deletes: string[];
+  /** PATCH bodies by person id — the colour (#6030). */
+  patches: { id: string; body: Record<string, unknown> }[];
 };
 
 /**
@@ -90,9 +92,14 @@ async function stubPeopleApi(
     person?: Record<string, unknown>;
     role?: string;
     conflict?: { code: string; references?: Record<string, number> };
+    /** Who GET /auth/me answers as (#4821's self half, read by the person page). */
+    viewerId?: string;
   } = {},
 ): Promise<Captured> {
-  const writes: Captured = { posts: [], puts: [], deletes: [] };
+  // Four kinds of write now land on a person's page: POST, PUT, DELETE and the
+  // colour's PATCH. The PATCH is recorded rather than applied, so a test can
+  // assert the body the page actually sent (#6030).
+  const writes: Captured = { posts: [], puts: [], deletes: [], patches: [] };
   const role = opts.role ?? "owner";
   const people = opts.people ?? [NORA, SAM];
   const person = opts.person ?? { ...NORA, preferences: PREFERENCES };
@@ -129,8 +136,20 @@ async function stubPeopleApi(
     return route.fulfill({ json: { data: people } });
   });
 
+  // GET /auth/me: the person page asks who the viewer is only to decide the
+  // SELF half of the colour rule, so every role but a manager reads it.
+  await page.route("**/bff/auth/me", (route) =>
+    route.fulfill({ json: { id: opts.viewerId ?? "u1", email: "jacob@sims.family", name: "Jacob Sims" } }),
+  );
+
   await page.route(/\/bff\/people\/[^/?]+(\?.*)?$/, async (route) => {
     const req = route.request();
+    if (req.method() === "PATCH") {
+      const body = req.postDataJSON() as Record<string, unknown>;
+      const who = req.url().match(/\/bff\/people\/([^/?]+)/)?.[1] ?? "";
+      writes.patches.push({ id: who, body });
+      return route.fulfill({ json: { data: { ...person, ...body } } });
+    }
     if (req.method() === "PUT") {
       const body = req.postDataJSON() as Record<string, unknown>;
       writes.puts.push(body);
@@ -333,12 +352,16 @@ for (const colorScheme of ["light", "dark"] as const) {
 
       const dialog = page.getByRole("dialog", { name: "Delete person" });
       await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText("2 notes about them");
-      await expect(dialog).toContainText("1 document");
-      await expect(dialog).toContainText("1 list item");
-      await expect(dialog).toContainText("1 event");
-      // The one that is LOST, said plainly.
-      await expect(dialog).toContainText("notes are deleted with them");
+      // WHAT IS LOST, with the counts the API gave (notes, but also the two
+      // causes it does NOT count: the preferences cascade and the links).
+      await expect(dialog).toContainText("Deleted with them: 2 notes about them, their preferences");
+      await expect(dialog).toContainText("any links filed about them");
+      // WHAT SURVIVES, named as kept rather than deleted.
+      await expect(dialog).toContainText("Kept in the household, just unlinked from them: 1 document");
+      await expect(dialog).toContainText("1 list item and 1 event");
+      // It never says the records themselves are lost.
+      await expect(dialog).not.toContainText("1 document is deleted");
+      await expect(dialog).not.toContainText("Everything else stays");
       await snap(page, testInfo, `person-390-${colorScheme}-delete`);
 
       await dialog.getByRole("button", { name: "Delete" }).click();
@@ -392,6 +415,97 @@ for (const colorScheme of ["light", "dark"] as const) {
       await main.getByRole("button", { name: "Actions for Nora Sims" }).click();
       await expect(page.getByRole("menuitem", { name: "Edit" })).toBeVisible();
       await expect(page.getByRole("menuitem", { name: "Delete" })).toHaveCount(0);
+    });
+
+    /**
+     * #6030: A CHILD'S COLOUR IS REACHABLE. people.color is NOT NULL and draws
+     * the avatar, but the only other caller of PATCH /people/{id} is the
+     * Members page, which lists memberships — and Nora has no login, so she is
+     * not there. A manager recolours her from her own page.
+     */
+    test("phone 390: a manager recolours a person with no login from their page", async ({
+      loggedInPage: page,
+    }, testInfo) => {
+      onlyOn("phone");
+      await page.setViewportSize({ width: 390, height: 844 });
+      const writes = await stubPeopleApi(page);
+      await page.goto("/dashboard/people/p1");
+      const main = page.locator("main");
+      await expect(main.getByRole("heading", { level: 2, name: "Nora Sims" })).toBeVisible();
+
+      // The colour is ON THE RECORD, named, not only implied by the dot.
+      await expect(main.locator('[data-field="color"] dd')).toContainText("Violet");
+
+      // The avatar IS the opener, and it says so to a screen reader.
+      const open = main.getByRole("button", { name: "Change Nora Sims's colour" });
+      const box = (await open.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(43.5);
+      await open.click();
+
+      const dialog = page.getByRole("dialog", { name: "Colour for Nora Sims" });
+      await expect(dialog).toBeVisible();
+      // Eight named swatches: nothing is conveyed by colour alone.
+      await expect(dialog.getByRole("radio")).toHaveCount(8);
+      await expect(dialog.getByRole("radio", { name: "Violet" })).toHaveAttribute("aria-checked", "true");
+      await expectNoHorizontalOverflow(page);
+      await snap(page, testInfo, `person-390-${colorScheme}-colour`);
+
+      await dialog.getByRole("radio", { name: "Teal" }).click();
+      await dialog.getByRole("button", { name: "Save colour" }).click();
+
+      // One PATCH, carrying the palette NAME (never a hex value).
+      await expect.poll(() => writes.patches.length).toBe(1);
+      expect(writes.patches[0].id).toBe("p1");
+      expect(writes.patches[0].body).toEqual({ color: "teal" });
+    });
+
+    /**
+     * #6030: a family_member may recolour only THEIR OWN record (#4821). A
+     * child has no login, so it is never "you" — no picker on Nora's page; on
+     * the record linked to their own login, yes.
+     */
+    test("a family member gets no colour picker on a child, only on their own record", async ({
+      loggedInPage: page,
+    }) => {
+      onlyOn("phone");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await stubPeopleApi(page, { role: "family_member", viewerId: "u2" });
+
+      // Nora has no login: not you, whatever the role.
+      await page.goto("/dashboard/people/p1");
+      const main = page.locator("main");
+      await expect(main.getByRole("heading", { level: 2, name: "Nora Sims" })).toBeVisible();
+      await expect(main.getByRole("button", { name: /Change .* colour/ })).toHaveCount(0);
+      await expect(main.locator('[data-field="color"] dd')).toContainText("Violet");
+      await expect(main.getByRole("button", { name: "Change", exact: true })).toHaveCount(0);
+    });
+
+    /**
+     * #6030: the SELF half of #4821's rule, on the record linked to the
+     * caller's own login: a family_member MAY recolour themselves. Without
+     * this, the test above would also pass if the picker never appeared at all.
+     */
+    test("a family member can recolour their own person record", async ({ loggedInPage: page }) => {
+      onlyOn("phone");
+      await page.setViewportSize({ width: 390, height: 844 });
+      const writes = await stubPeopleApi(page, {
+        role: "family_member",
+        viewerId: "u2",
+        person: { ...NORA, id: "p2", display_name: "Jacob Sims", user_id: "u2", has_login: true, color: "red" },
+      });
+
+      await page.goto("/dashboard/people/p2");
+      const main = page.locator("main");
+      await expect(main.getByRole("heading", { level: 2, name: "Jacob Sims" })).toBeVisible();
+
+      await main.getByRole("button", { name: "Change Jacob Sims's colour" }).click();
+      const dialog = page.getByRole("dialog", { name: "Colour for Jacob Sims" });
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole("radio", { name: "Blue" }).click();
+      await dialog.getByRole("button", { name: "Save colour" }).click();
+
+      await expect.poll(() => writes.patches.length).toBe(1);
+      expect(writes.patches[0]).toEqual({ id: "p2", body: { color: "blue" } });
     });
 
     test("1440: the list is a table and the person's page is two columns", async ({

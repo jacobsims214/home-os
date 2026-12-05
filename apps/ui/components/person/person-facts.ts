@@ -141,6 +141,23 @@ export function accountLabel(person: Pick<PersonLike, "has_login" | "user_id">):
 }
 
 /**
+ * Whether the person whose page is open is the signed-in caller themselves.
+ *
+ * It decides the SELF half of #4821's colour rule (`canSetColorFor`): a
+ * family_member may recolour their own record and nobody else's. A person with
+ * no login (`user_id` NULL — a child, a grandparent, the nanny) is never
+ * "you", whatever the viewer's role, so the comparison is on the link itself
+ * and never on a name or a relationship.
+ */
+export function isSelfPerson(
+  person: Pick<PersonLike, "user_id">,
+  viewerUserId: string | null | undefined,
+): boolean {
+  const personUser = person.user_id ?? null;
+  return !!personUser && !!viewerUserId && personUser === viewerUserId;
+}
+
+/**
  * "Daughter · 8": what a list card carries under the name. The relationship
  * leads (it is how a family reads its own household), then the age when the
  * birthday is known. `today` is null until the household is known, so an age
@@ -233,6 +250,77 @@ export function personEditBody(
 /** The create body: the same shape; a brand-new person may have no allergies. */
 export function personCreateBody(values: Record<string, string>, allergies: readonly string[]): Record<string, unknown> {
   return personEditBody(values, allergies);
+}
+
+/**
+ * What DELETE /api/v1/people/{id} counts. person_reference_counts (migration
+ * 063) is the one source; the UI never counts client-side.
+ */
+export interface PersonReferenceCounts {
+  notes: number;
+  documents: number;
+  list_items: number;
+  meal_ratings: number;
+  events: number;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** "a, b and c" — the way the delete dialog reads its counts. */
+function joinList(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * The sentence that says what deleting this person ACTUALLY does to their
+ * records. Built from the schema, not from the copy anyone remembers:
+ *
+ * DELETED with them
+ *  - their notes (`notes.entity_type = 'person'`) — rehome_entity_refs,
+ *    migration 070 lines 182;
+ *  - their person_preferences — FK ON DELETE CASCADE (041 line 73), which is
+ *    why they are not in the counts;
+ *  - any document_links filed ABOUT them (070 line 183). These ARE destroyed
+ *    but are NOT in person_reference_counts, so this sentence names them
+ *    without a number: the UI cannot know, and pretending it can would be the
+ *    silent orphan this ticket is about.
+ *
+ * KEPT in the household, only unlinked (the counts say how many)
+ *  - documents: `files.person_id` SET NULL (048 line 67), and files about
+ *    them re-homed to the household (070 lines 166-168);
+ *  - list items they are assigned: `assignee_person_id` SET NULL (046 lines
+ *    155-156) — the item itself stays, unassigned;
+ *  - meal ratings: `meal_feedback.person_id` SET NULL (047 lines 199-200);
+ *  - events: only the entity reference is cleared (070 lines 198-200), so the
+ *    event keeps its title and the `X-HOMEOS-PERSON-ID=` text in ical_raw;
+ *    credentials about them are re-homed to the household (070 lines 170-172).
+ *
+ * Nothing else in this household is touched: `people.user_id` points the other
+ * way (users → people, SET NULL on 041 line 56), so deleting a person never
+ * removes a login, and a person who still has one cannot be deleted at all
+ * (409 LINKED_MEMBER, repo.go Delete).
+ */
+export function personDeleteWarning(refs: PersonReferenceCounts): string {
+  const lost: string[] = [];
+  if (refs.notes > 0) lost.push(`${plural(refs.notes, "note", "notes")} about them`);
+  lost.push("their preferences");
+  lost.push("any links filed about them");
+
+  const kept: string[] = [];
+  if (refs.documents > 0) kept.push(plural(refs.documents, "document", "documents"));
+  if (refs.list_items > 0) kept.push(plural(refs.list_items, "list item", "list items"));
+  if (refs.meal_ratings > 0) kept.push(plural(refs.meal_ratings, "meal rating", "meal ratings"));
+  if (refs.events > 0) kept.push(plural(refs.events, "event", "events"));
+
+  const deleted = `Deleted with them: ${joinList(lost)}.`;
+  const stays =
+    kept.length > 0
+      ? `Kept in the household, just unlinked from them: ${joinList(kept)}.`
+      : "Nothing else in this household is touched.";
+  return `${deleted} ${stays}`;
 }
 
 /** Preferences grouped by kind, in PREFERENCE_KINDS order; empty kinds dropped. */

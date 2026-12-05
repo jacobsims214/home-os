@@ -8,9 +8,11 @@ import {
   allergySummary,
   bareAllergen,
   isAccount,
+  isSelfPerson,
   bornValue,
   initials,
   personCreateBody,
+  personDeleteWarning,
   personEditBody,
   personSubtitle,
   preferenceCategory,
@@ -155,4 +157,77 @@ test("isAccount reads the API's has_login, not the relationship", () => {
 test("accountLabel says the two words the list badges use", () => {
   assert.equal(accountLabel({ has_login: true }), "Signs in");
   assert.equal(accountLabel({ has_login: false }), "No login");
+});
+
+/**
+ * #6030 — the person's colour and the delete sentence, the two things this
+ * ticket added to a page whose create/edit/delete already worked.
+ */
+
+/**
+ * WHO MAY RECOLOUR. The self half of #4821's rule is decided here, and it must
+ * be a link comparison: a person with no login (user_id NULL — a child, a
+ * grandparent, the nanny) is NEVER "you", so a family_member gets no picker on
+ * a child's page. A name or a relationship is never evidence.
+ */
+test("isSelfPerson compares the user link, and a person with no login is never you", () => {
+  assert.equal(isSelfPerson({ user_id: "u-1" }, "u-1"), true);
+  assert.equal(isSelfPerson({ user_id: "u-1" }, "u-2"), false);
+  // The child case this ticket is about: no login, so never self.
+  assert.equal(isSelfPerson({ user_id: null }, "u-1"), false);
+  assert.equal(isSelfPerson({ user_id: null }, null), false);
+  assert.equal(isSelfPerson({}, "u-1"), false);
+  // A viewer id we do not have yet is not a match (fail closed, no picker).
+  assert.equal(isSelfPerson({ user_id: "u-1" }, undefined), false);
+  assert.equal(isSelfPerson({ user_id: "u-1" }, ""), false);
+});
+
+/**
+ * THE DELETE SENTENCE, against the schema. person_reference_counts (063) counts
+ * five things; what actually happens to each is decided by an FK or a trigger:
+ *   the counts -> documents, list items, meal ratings, events: KEPT, unlinked;
+ *   notes: DELETED (rehome_entity_refs, 070);
+ *   plus two the counts never mention: preferences (CASCADE, 041) and the
+ *   document_links about them (070 deletes those WITHOUT counting them).
+ */
+test("the delete sentence says what is DELETED, not just what is counted", () => {
+  const warning = personDeleteWarning({
+    notes: 2,
+    documents: 1,
+    list_items: 1,
+    meal_ratings: 0,
+    events: 1,
+  });
+  // The notes are the counted thing that is lost, and they carry their number.
+  assert.match(warning, /Deleted with them: 2 notes about them/);
+  // The two losses the API's counts do NOT report, so the UI must name them.
+  assert.match(warning, /their preferences/);
+  assert.match(warning, /any links filed about them/);
+  // The counted things that SURVIVE, each with its number.
+  assert.match(warning, /Kept in the household, just unlinked from them: 1 document, 1 list item and 1 event\./);
+  // It never claims the records are gone when the schema keeps them.
+  assert.doesNotMatch(warning, /1 document is deleted/i);
+  assert.doesNotMatch(warning, /1 list item is deleted/i);
+  assert.doesNotMatch(warning, /1 event is deleted/i);
+});
+
+test("nothing attached still says preferences and links go", () => {
+  const warning = personDeleteWarning({ notes: 0, documents: 0, list_items: 0, meal_ratings: 0, events: 0 });
+  // No notes to name, but the other two losses are unconditional.
+  assert.match(warning, /^Deleted with them: their preferences and any links filed about them\./);
+  assert.match(warning, /Nothing else in this household is touched\./);
+  assert.doesNotMatch(warning, /\d+ notes?/);
+});
+
+test("every counted reference appears with the right singular or plural", () => {
+  const one = personDeleteWarning({ notes: 1, documents: 1, list_items: 1, meal_ratings: 1, events: 1 });
+  assert.match(one, /1 note about them/);
+  assert.match(one, /1 meal rating/);
+  assert.doesNotMatch(one, /1 notes/);
+  assert.doesNotMatch(one, /1 meal ratings/);
+
+  const many = personDeleteWarning({ notes: 3, documents: 2, list_items: 4, meal_ratings: 5, events: 6 });
+  assert.match(many, /3 notes about them/);
+  assert.match(many, /2 documents, 4 list items, 5 meal ratings/);
+  assert.match(many, /and 6 events\./);
 });
