@@ -224,9 +224,17 @@ func TestEventFindDefaultRangeIsLoud(t *testing.T) {
 	setHouseholdTimezone(t, pool, hh.HouseholdID, "America/New_York")
 	family := seedNamedCalendar(t, pool, hh.HouseholdID, "Family", "family")
 	find := bind(t, NewEventFindTool, pool)
-	// Something real, but outside the default week (in any month).
+	// Something real, but outside the default week (in any month). Its date is
+	// relative to today: the literal 2026-12-05 this test used to carry was
+	// "far away" only until the clock caught up with it, and once today fell
+	// inside the default window the event was in the answer and the assertions
+	// about a hedged window stopped applying. A fixed date that must stay
+	// outside a rolling window is a test that expires.
+	farDay := todayIn(mustLoc(t, "America/New_York")).AddDate(0, 0, 30)
+	farStart := farDay.Format("2006-01-02") + "T15:00:00Z"
+	farEnd := farDay.Format("2006-01-02") + "T18:00:00Z"
 	seedEvent(t, pool, family, "far@example.com",
-		`{"title":"Christmas tree with the kids","start":"2026-12-05T15:00:00Z","end":"2026-12-05T18:00:00Z"}`)
+		fmt.Sprintf(`{"title":"Christmas tree with the kids","start":%q,"end":%q}`, farStart, farEnd))
 
 	text, isErr := callTool(t, find, ctx, map[string]any{})
 	if isErr {

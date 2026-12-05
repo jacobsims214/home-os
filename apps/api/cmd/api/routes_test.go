@@ -158,6 +158,13 @@ var expectedAccess = map[string][]string{
 	"DELETE /api/v1/maintenance/tasks/{id}": family,
 	"GET /api/v1/maintenance/schedules":     vendorRead,
 	"POST /api/v1/maintenance/schedules":    family,
+	// #6036 added the edit and "next task now" routes to routes.go and to
+	// middleware/roles.go (both ResMaintenance/ActWrite) but not here, so this
+	// table went stale and the api job failed. Kept in step on purpose: this
+	// list is the independent copy a policy change has to be re-approved
+	// against.
+	"PATCH /api/v1/maintenance/schedules/{id}":      family,
+	"POST /api/v1/maintenance/schedules/{id}/tasks": family,
 
 	"GET /api/v1/properties":             everyone,
 	"POST /api/v1/properties":            family,
