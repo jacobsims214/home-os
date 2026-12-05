@@ -21,10 +21,17 @@
  * bill) says the next date is not reported and shows the stored schedule. It
  * is never given an invented date and never called due.
  *
- * MARKING PAID cannot be completed by this build's API: there is no payment
- * route (see lib/bills/api.ts). The sheet writes the two payment columns
- * through the PUT and believes the response; when the API does not echo a
- * stored payment back, the page says exactly that instead of showing a tick.
+ * MARKING PAID cannot be completed by this build's API: there is no route that
+ * RECORDS a payment (see lib/bills/api.ts) — the ledger's read and delete do
+ * exist (GET/DELETE /api/v1/bills/{id}/payments, below). The sheet writes the
+ * two payment columns through the PUT and believes the response; when the API
+ * does not echo a stored payment back, the page says exactly that instead of
+ * showing a tick.
+ *
+ * THE PAYMENT HISTORY is the bill_payments ledger (migration 090), rendered by
+ * components/bills/PaymentHistory: one row per payment, newest first, each
+ * with a delete. It is not the same thing as the "Last payment" card above it,
+ * which is bills.paid_date — the derived cache every other reader uses.
  *
  * Roles: a viewer reads everything and every write control is disabled, with a
  * line saying who can change it (decisions/2026-11-15-role-policy.md). A
@@ -52,6 +59,7 @@ import BillForm, { billToForm } from "@/components/bills/BillForm";
 import { AttentionBadge } from "@/components/bills/attention";
 import { PayeeCard } from "@/components/bills/payee";
 import MarkPaidSheet from "@/components/bills/MarkPaidSheet";
+import PaymentHistory from "@/components/bills/PaymentHistory";
 import MoneyNoAccess from "@/components/bills/MoneyNoAccess";
 import EntityResources from "@/components/EntityResources";
 import LinkedLogin from "@/components/payment-accounts/LinkedLogin";
@@ -549,7 +557,11 @@ export default function BillPage() {
           {/* Who we pay, how often, how much, and how to reach them. */}
           <PayeeCard payee={bill.payee} cadence={scheduleLabel(bill)} amount={amount} frequency={frequencyLabel(bill.frequency)} />
 
-          {/* The last payment, as stored */}
+          {/* The last payment, as stored — the cache every reader uses
+              (bills.paid_date, migration 052). The HISTORY below it is the
+              ledger (090), one row per payment; this card is what the rest of
+              the app reads, so it is still shown separately and still says
+              what it is. */}
           <section className="rounded-token-md border border-line bg-surface" aria-label="Last payment">
             <h3 className="m-0 flex min-h-12 items-center px-4 text-[15px] font-semibold text-ink-2">Last payment</h3>
             {bill.paid_date ? (
@@ -570,9 +582,14 @@ export default function BillPage() {
               <p className="px-4 pb-3 text-[13px] text-ink-3">No payment recorded yet.</p>
             )}
             <p className="m-0 px-4 pb-3 text-[12px] text-ink-3">
-              Home OS keeps the latest payment only. It doesn&apos;t record amounts paid.
+              What the rest of Home OS reads: the most recent payment. Every payment is listed in the history
+              below.
             </p>
           </section>
+
+          {/* The payment ledger (090): every payment, with a delete each. The
+              amount is what was PAID, not what the bill asks for. */}
+          <PaymentHistory billId={bill.id} canWrite={access.canWrite} billAmount={bill.amount} />
 
           {/* What happens next, in words. */}
           {due && !isPaid && access.canWrite && (

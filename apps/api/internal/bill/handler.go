@@ -742,3 +742,112 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// --- bill_payments (migration 090): the ledger's read and its one removal ---
+
+// paymentResponse is one payment of a bill, as the API serializes it.
+//
+// No actor and no account id: bill_pay has no method or account argument, so
+// those columns are NULL for every row it writes, and `created_by` is an
+// internal authorship fact, not something the bill page shows.
+type paymentResponse struct {
+	ID string `json:"id"`
+	// Amount is what was paid, as a decimal string of dollars (money.DecimalString),
+	// null when nobody recorded how much — never "0.00" (090).
+	Amount *string `json:"amount"`
+	// PaidOn is when the money moved; PaidForDueDate is the due cycle it
+	// settles, null when the bill has no usable schedule.
+	PaidOn         string  `json:"paid_on"`
+	PaidForDueDate *string `json:"paid_for_due_date"`
+	Method         *string `json:"method,omitempty"`
+	Note           *string `json:"note,omitempty"`
+	// IsReconstructed says this row was rebuilt from bills.paid_date by 090,
+	// not observed: the page labels it rather than showing it as a record.
+	IsReconstructed bool   `json:"is_reconstructed"`
+	CreatedAt       string `json:"created_at"`
+}
+
+func toPaymentResponse(p *Payment) paymentResponse {
+	return paymentResponse{
+		ID:              p.ID.String(),
+		Amount:          money.DecimalString(p.Amount),
+		PaidOn:          p.PaidOn.Format("2006-01-02"),
+		PaidForDueDate:  dateString(p.PaidForDueDate),
+		Method:          p.Method,
+		Note:            p.Note,
+		IsReconstructed: p.IsReconstructed,
+		CreatedAt:       p.CreatedAt.Format("2006-01-02T15:04:05Z"),
+	}
+}
+
+// ListPayments returns a bill's payment history, newest first.
+// GET /api/v1/bills/{id}/payments
+//
+// The bill is looked up first so a bill this family does not have answers 404:
+// an empty list would read as "no payments" about somebody else's bill.
+func (h *Handler) ListPayments(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		apierr.BadRequest(w, "invalid bill id")
+		return
+	}
+	householdID := extractHouseholdID(r)
+	if householdID == uuid.Nil {
+		apierr.Forbidden(w, "missing household context")
+		return
+	}
+	bill, err := h.repo.Get(r.Context(), id, householdID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+	if bill == nil {
+		apierr.NotFound(w, "bill not found")
+		return
+	}
+
+	payments, err := h.repo.ListPayments(r.Context(), id, householdID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+	resp := make([]paymentResponse, 0, len(payments))
+	for _, p := range payments {
+		resp = append(resp, toPaymentResponse(p))
+	}
+	apierr.JSON(w, http.StatusOK, map[string]any{"data": resp})
+}
+
+// DeletePayment removes one payment from a bill's history.
+// DELETE /api/v1/bills/{id}/payments/{paymentId}
+//
+// It removes the ledger row only. bills.paid_date is the derived cache every
+// OTHER reader uses, and it is not this endpoint's to move: a payment removed
+// as a mistake should not silently un-pay a bill the family already sees as
+// paid. The bill page says what the cache still reports.
+func (h *Handler) DeletePayment(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		apierr.BadRequest(w, "invalid bill id")
+		return
+	}
+	paymentID, err := uuid.Parse(chi.URLParam(r, "paymentId"))
+	if err != nil {
+		apierr.BadRequest(w, "invalid payment id")
+		return
+	}
+	householdID := extractHouseholdID(r)
+	if householdID == uuid.Nil {
+		apierr.Forbidden(w, "missing household context")
+		return
+	}
+	if err := h.repo.DeletePayment(r.Context(), paymentID, id, householdID); err != nil {
+		if errors.Is(err, ErrPaymentNotFound) {
+			apierr.NotFound(w, "payment not found")
+			return
+		}
+		apierr.InternalError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

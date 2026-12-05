@@ -202,6 +202,12 @@ func registerProtectedRoutes(r chi.Router, d protectedDeps) {
 	r.Get("/api/v1/bills/{id}", billHandler.Get)
 	r.Put("/api/v1/bills/{id}", billHandler.Update)
 	r.Delete("/api/v1/bills/{id}", billHandler.Delete)
+	// The payment ledger (090, #5514). Read and DELETE only: a payment is
+	// recorded by the MCP bill_pay, which writes the ledger AND the cache in
+	// one transaction — there is deliberately no REST route that records one,
+	// so the cache cannot gain a second writer (see internal/bill/payment.go).
+	r.Get("/api/v1/bills/{id}/payments", billHandler.ListPayments)
+	r.Delete("/api/v1/bills/{id}/payments/{paymentId}", billHandler.DeletePayment)
 
 	// Search
 	// File hits are re-checked against Postgres (deleted files, and files
