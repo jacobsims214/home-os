@@ -140,13 +140,6 @@ export default function PersonPreferences({
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const { body, error } = preferenceBody(form.draft);
-    // A blank category is omitted, so the API's "general" default applies —
-    // but an EDIT that omits it would clear the row's own category. Send the
-    // edited row's stored category back when the field was left untouched.
-    if (!error && form.id) {
-      const original = preferences.find((p) => p.id === form.id);
-      if (original && !(form.draft.category ?? "").trim()) body.category = original.category;
-    }
     if (error) {
       setForm((prev) => ({ ...prev, error }));
       return;

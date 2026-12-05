@@ -15,7 +15,10 @@
  *    mockup puts "Peanuts — carries an EpiPen" above everything. Every entry is
  *    printed with its words and, when it carries a note, that note too.
  *  - Preferences next, grouped by kind (likes, dislikes, dietary, other) from
- *    GET /people/{id}'s embedded `preferences`.
+ *    GET /people/{id}'s embedded `preferences`. They are EDITABLE since #6031
+ *    (components/person/PersonPreferences.tsx): a like, dislike, dietary need or
+ *    other entry can be added, changed and removed in place, with the API's
+ *    four kinds, an optional category and a note.
  *  - Then the household facts: relationship, birthday, school and grade, notes.
  *  - Resources (files, notes, secrets) come with the frame, role-gated (#4564:
  *    notes on a person, a housesitter reads them and may add one).
