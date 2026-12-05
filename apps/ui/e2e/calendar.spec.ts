@@ -409,8 +409,110 @@ function assertShape(body: Record<string, unknown>) {
   }
 }
 
-// ── desktop 1440: the secondary target ──────────────────────
+/**
+ * Opens the Thursday (2026-11-19) occurrence of the PIANO series in the agenda.
+ *
+ * The card itself only renders on the series' first day, and its date chips
+ * JUMP to a day rather than opening that occurrence; the continuation row under
+ * Thursday is the way in to a non-first occurrence, and it is what a person
+ * would tap.
+ */
+async function openThursday(page: Page) {
+  const thursday = page.locator("[data-testid='agenda-day'][data-date='2026-11-19']");
+  await thursday.locator("[data-testid='series-continuation']").getByRole("button").first().click();
+  await expect(page.getByTestId("event-sheet")).toBeVisible();
+}
 
+// ── editing and deleting one occurrence of a series (#6055) ─
+
+test.describe("editing and deleting a repeating event", () => {
+  test("phone 390: a title-only edit does not move the series", async ({ loggedInPage: page }) => {
+    onlyOn("phone");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await freezeToday(page);
+    await stubCalendar(page, { events: PIANO });
+
+    // Every write the page makes, so the PATCH body can be judged.
+    const writes: { method: string; body: Record<string, unknown> }[] = [];
+    await page.route("**/bff/calendars/*/events/*", async (route) => {
+      const method = route.request().method();
+      if (method === "PATCH") {
+        writes.push({ method, body: route.request().postDataJSON() as Record<string, unknown> });
+        return route.fulfill({ json: { data: { ...PIANO[0] } } });
+      }
+      if (method === "DELETE") {
+        writes.push({ method, body: {} });
+        return route.fulfill({ status: 204, body: "" });
+      }
+      return route.fulfill({ json: { data: PIANO } });
+    });
+
+    await gotoCalendar(page);
+    // Open the THURSDAY occurrence from its continuation row: the editor seeds
+    // its dates from the occurrence that was opened, which is exactly the trap
+    // (the series' stored DTSTART is TUESDAY).
+    await openThursday(page);
+    await expect(page.getByTestId("sheet-title")).toContainText("Piano lesson");
+    await page.getByTestId("sheet-edit").click();
+
+    // A title-only change must not restate the tapped Thursday's dates: the
+    // stored master's DTSTART is the series' FIRST date (Tuesday).
+    await page.getByTestId("editor-title").fill("Piano lesson (Ms. Alvarez)");
+    await page.getByTestId("editor-save").click();
+
+    await expect.poll(() => writes.length).toBe(1);
+    expect(writes[0].method).toBe("PATCH");
+    expect(writes[0].body.title).toBe("Piano lesson (Ms. Alvarez)");
+    // A title-only edit must not re-anchor the series on the tapped Thursday.
+    expect(writes[0].body).not.toHaveProperty("start");
+    expect(writes[0].body).not.toHaveProperty("end");
+    expect(writes[0].body).not.toHaveProperty("all_day");
+    expect(writes[0].body.rrule).toContain("BYDAY=TU,TH");
+  });
+
+  test("phone 390: Delete says it takes every date, before it deletes anything", async ({ loggedInPage: page }, testInfo) => {
+    onlyOn("phone");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await freezeToday(page);
+    await stubCalendar(page, { events: PIANO });
+
+    let deletes = 0;
+    await page.route("**/bff/calendars/*/events/*", async (route) => {
+      if (route.request().method() === "DELETE") {
+        deletes++;
+        return route.fulfill({ status: 204, body: "" });
+      }
+      return route.fulfill({ json: { data: PIANO } });
+    });
+
+    await gotoCalendar(page);
+    await openThursday(page);
+
+    // The button is labelled with the scope, and the confirm says how many
+    // dates go and names the one that was opened.
+    const del = page.getByTestId("sheet-delete");
+    await expect(del).toHaveText("Delete all dates");
+    await del.click();
+    const dialog = page.getByRole("dialog", { name: "Delete every date in this series?" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("the 2 this view shows");
+    await expect(dialog).toContainText("Thu, Nov 19");
+    expect(deletes, "nothing is deleted until the confirm is answered").toBe(0);
+    await snap(page, testInfo, "calendar-delete-confirm");
+
+    // Cancelling writes nothing; confirming deletes the one series.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByTestId("sheet-delete")).toBeVisible();
+    expect(deletes).toBe(0);
+
+    await page.getByTestId("sheet-delete").click();
+    await page.getByRole("dialog", { name: "Delete every date in this series?" })
+      .getByRole("button", { name: "Delete all dates" }).click();
+    await expect.poll(() => deletes).toBe(1);
+  });
+});
+
+// ── desktop 1440: the secondary target ──────────────────────
 test.describe("desktop", () => {
   test("1440: the week grid places blocks by the API's wall clock", async ({ loggedInPage: page }, testInfo) => {
     onlyOn("desktop");

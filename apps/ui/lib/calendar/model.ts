@@ -948,6 +948,120 @@ export function eventBody(
   return body;
 }
 
+/**
+ * Whether the form's schedule differs from the occurrence it was seeded from.
+ *
+ * The editor seeds its dates and times from the occurrence the person tapped
+ * (event-editor.tsx `initialValues`), so this is "did they touch the when", not
+ * "is this the series' first date". Instants are compared by value: the API
+ * sends "…T21:00:00Z" and `instantInZone` returns "…T21:00:00.000Z".
+ */
+export function scheduleChanged(
+  v: EventFormValues,
+  occurrence: Pick<CalEvent, "start" | "end" | "all_day"> | null | undefined,
+  timezone: string | null | undefined,
+): boolean {
+  if (!occurrence) return true;
+  const body = eventBody(v, timezone);
+  return !(
+    sameInstant(body.start, occurrence.start) &&
+    sameInstant(body.end, occurrence.end) &&
+    body.all_day === !!occurrence.all_day
+  );
+}
+
+function sameInstant(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  return Number.isFinite(ta) && Number.isFinite(tb) && ta === tb;
+}
+
+/**
+ * What deleting this event will actually delete, in the words the confirm asks.
+ *
+ * `DELETE /calendars/{id}/events/{eventId}` takes the SERIES id, and every
+ * occurrence of a repeating event carries it, so a person who opened the
+ * Thursday occurrence and pressed Delete loses Tuesday too. There is no
+ * per-occurrence delete in the REST API yet (the MCP has scope=this; KB
+ * architecture/api-calendar-recurrence.md), so the only honest options are to
+ * say it before the write or not to offer the button — and this says it.
+ *
+ * `occurrence` is the one that was tapped; it is named so the confirm cannot be
+ * read as "this date only".
+ */
+export function deleteConfirm(
+  series: Series | null,
+  occurrence: CalEvent | null,
+): { title: string; message: string; confirmLabel: string; deletesSeries: boolean } {
+  const ev = occurrence ?? series?.occurrences[0] ?? null;
+  const count = series?.occurrences.length ?? 0;
+  if (!series || !ev || !series.repeating) {
+    return {
+      title: "Delete this event?",
+      message: ev ? `“${ev.title}” will be removed from the calendar for everyone in the family.` : "This event will be removed.",
+      confirmLabel: "Delete event",
+      deletesSeries: false,
+    };
+  }
+  const tapped = formatDayLabel(ev.local_date ?? "", ev.weekday ?? "");
+  // The count is what is ON SCREEN. The delete is not bounded by the view: it
+  // takes every occurrence the series has, on either side of the window too.
+  const dates =
+    count > 1
+      ? `all of its dates — the ${count} this view shows, including ${tapped}, and any outside it`
+      : "every date in the series";
+  return {
+    title: "Delete every date in this series?",
+    message: `“${ev.title}” repeats, and Home OS deletes a repeating event as a whole: this removes ${dates} from the calendar for everyone in the family. ` +
+      `To clear just ${tapped}, change that date on the series instead — deleting one occurrence on its own is not something this screen can do yet.`,
+    confirmLabel: "Delete all dates",
+    deletesSeries: true,
+  };
+}
+
+/**
+ * The PATCH body for editing an event that already exists.
+ *
+ * A repeating event is ONE stored row whose master DTSTART is the series' first
+ * date; the listing shows its occurrences, and the editor opens on the one the
+ * person tapped. Sending `start`/`end`/`all_day` on every save therefore
+ * re-anchors the series on THAT date — renaming a Tue/Thu lesson from its
+ * Thursday occurrence would move DTSTART to the Thursday and drop every earlier
+ * date, silently, because the RRULE counts from DTSTART.
+ *
+ * So the schedule is sent only when the person changed it. A text, reminder or
+ * rule edit leaves the stored master's own dates alone, which is what "edit all
+ * dates" has to mean. When the schedule DID change the whole body goes, and the
+ * editor's scope banner says the series restarts on the date it was opened on.
+ */
+export function updateEventPatch(
+  v: EventFormValues,
+  occurrence: Pick<CalEvent, "start" | "end" | "all_day"> | null | undefined,
+  timezone: string | null | undefined,
+): {
+  title: string;
+  description: string;
+  location: string;
+  event_type: string;
+  rrule: string;
+  reminders: { minutes_before: number }[];
+  start?: string;
+  end?: string;
+  all_day?: boolean;
+  timezone?: string;
+} {
+  const body = eventBody(v, timezone);
+  if (scheduleChanged(v, occurrence, timezone)) return body;
+  // The schedule and its zone both stay behind: a PATCH that restates an
+  // instant also restates the TZID it is placed in, which would re-render a
+  // phone-made series (written in another zone) at a different wall clock. With
+  // none of the three sent, the API keeps the stored master, and a rule that
+  // just became repeating picks up the household's zone on its own.
+  const { start: _start, end: _end, all_day: _allDay, timezone: _tz, ...rest } = body;
+  return rest;
+}
+
 // ── the view's date label (the toolbar's title) ──────────────
 
 /**

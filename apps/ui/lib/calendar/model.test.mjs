@@ -11,6 +11,7 @@ import {
   emptyReason,
   civilInstant,
   daysFromEvents,
+  deleteConfirm,
   eventBody,
   instantInZone,
   missingDayTable,
@@ -30,7 +31,9 @@ import {
   remindersLine,
   repeatSummary,
   ruleLabel,
+  scheduleChanged,
   timesLabel,
+  updateEventPatch,
 } from "./model.ts";
 
 // ── fixtures: the shapes GET /calendars/events answers ───────
@@ -414,6 +417,82 @@ test("a repeat that never ends is recognisable, so the editor can say so", () =>
   assert.equal(repeatsForever(""), false);
 });
 
+// ── editing one occurrence of a repeating event ─────────────
+//
+// The editor opens on the occurrence the person tapped, but a series is ONE
+// stored row whose DTSTART is its first date. Sending the tapped occurrence's
+// dates back on every save would re-anchor the series there and drop the
+// earlier dates — so a text-only edit must not restate the schedule.
+
+/** The Thursday occurrence of PIANO, opened from the Thursday card. */
+const THURSDAY = PIANO[1];
+const PIANO_FORM = {
+  title: "Piano lesson", calendarId: "family", allDay: false,
+  startDate: "2026-11-19", startTime: "16:00", endDate: "2026-11-19", endTime: "16:45",
+  repeat: "FREQ=WEEKLY;BYDAY=TU,TH;UNTIL=20261217T235959Z", reminders: [15],
+  location: "", notes: "", eventType: "family",
+};
+
+test("a title-only edit of an occurrence does not restate its start and end", () => {
+  const patch = updateEventPatch(PIANO_FORM, THURSDAY, "America/New_York");
+  assert.equal(patch.title, "Piano lesson");
+  assert.equal(patch.rrule, "FREQ=WEEKLY;BYDAY=TU,TH;UNTIL=20261217T235959Z");
+  assert.equal("start" in patch, false, "the series' DTSTART must not move to the tapped Thursday");
+  assert.equal("end" in patch, false);
+  assert.equal("all_day" in patch, false);
+  assert.equal(scheduleChanged(PIANO_FORM, THURSDAY, "America/New_York"), false);
+});
+
+test("moving the tapped occurrence's time sends the whole schedule", () => {
+  const moved = { ...PIANO_FORM, startTime: "17:00", endTime: "17:45" };
+  assert.equal(scheduleChanged(moved, THURSDAY, "America/New_York"), true);
+  const patch = updateEventPatch(moved, THURSDAY, "America/New_York");
+  assert.equal(patch.start, "2026-11-19T22:00:00.000Z");
+  assert.equal(patch.end, "2026-11-19T22:45:00.000Z");
+});
+
+test("the all-day switch is part of the schedule, not a label", () => {
+  const allDay = { ...PIANO_FORM, allDay: true };
+  assert.equal(scheduleChanged(allDay, THURSDAY, "America/New_York"), true);
+});
+
+test("a new event always sends its dates, and an untouched one-off still edits", () => {
+  assert.equal(scheduleChanged(PIANO_FORM, null, "America/New_York"), true);
+  const oneOff = { id: "dentist", calendar_id: "family", event_type: "family", title: "Dentist",
+    start: "2026-11-20T15:00:00Z", end: "2026-11-20T16:00:00Z", all_day: false,
+    local_date: "2026-11-20", weekday: "Friday", local_time: "10:00", end_local_date: "2026-11-20", end_local_time: "11:00" };
+  const form = { ...PIANO_FORM, startDate: "2026-11-20", startTime: "10:00", endDate: "2026-11-20", endTime: "11:00", repeat: "" };
+  assert.equal(scheduleChanged(form, oneOff, "America/New_York"), false);
+  const patch = updateEventPatch(form, oneOff, "America/New_York");
+  assert.equal(patch.rrule, "");
+  assert.equal("start" in patch, false);
+  assert.equal("timezone" in patch, false, "an untouched schedule sends no zone either, so the stored TZID stays");
+});
+
+// ── deleting: the whole series, said before it happens ──────
+
+test("deleting a repeating event asks about every date, and names the one tapped", () => {
+  const series = groupSeries(PIANO)[0];
+  const ask = deleteConfirm(series, THURSDAY);
+  assert.equal(ask.deletesSeries, true);
+  assert.match(ask.title, /every date/i);
+  assert.match(ask.message, /the 2 this view shows/, "how many dates go, not 'this event'");
+  assert.match(ask.message, /and any outside it/, "the delete is not bounded by the window on screen");
+  assert.match(ask.message, /Thu, Nov 19/, "the tapped date is named, so it is not read as 'this one only'");
+  assert.match(ask.confirmLabel, /all dates/i);
+});
+
+test("deleting a one-off asks about the event, not a series", () => {
+  const oneOff = { id: "dentist", calendar_id: "family", event_type: "family", title: "Dentist",
+    start: "2026-11-20T15:00:00Z", end: "2026-11-20T16:00:00Z", all_day: false,
+    local_date: "2026-11-20", weekday: "Friday", local_time: "10:00", end_local_date: "2026-11-20", end_local_time: "11:00" };
+  const series = groupSeries([oneOff])[0];
+  const ask = deleteConfirm(series, oneOff);
+  assert.equal(ask.deletesSeries, false);
+  assert.equal(ask.title, "Delete this event?");
+  assert.equal(ask.confirmLabel, "Delete event");
+  assert.match(ask.message, /Dentist/);
+});
 // ── degrades without the API's day table ────────────────────
 
 test("the agenda still groups by day when the API sends no day table", () => {
