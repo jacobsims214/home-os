@@ -27,7 +27,7 @@ import { Alert, Button, Skeleton, Stack } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconExternalLink } from "@tabler/icons-react";
 import { apiFetch } from "@/lib/api";
-import { loanKeys, propertyKeys } from "@/lib/query-keys";
+import { budgetKeys, loanKeys, propertyKeys } from "@/lib/query-keys";
 import { Select, TextInput } from "@/components/ui";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import DetailPageLayout from "@/components/layout/DetailPageLayout";
@@ -50,6 +50,7 @@ interface Loan {
   due_day?: number | null;
   term_end?: string | null;
   account_number?: string | null;
+  budget_category_id?: string | null;
   notes?: string | null;
 }
 
@@ -151,6 +152,12 @@ export default function LoanDetailPage() {
   const propertiesQuery = useQuery({ queryKey: propertyKeys.lists(), queryFn: () => apiFetch<{ data: Named[] }>("/api/v1/properties") });
   const vehiclesQuery = useQuery({ queryKey: ["vehicles", "list"], queryFn: () => apiFetch<{ data: Named[] }>("/api/v1/vehicles") });
   const assetsQuery = useQuery({ queryKey: ["assets", "list"], queryFn: () => apiFetch<{ data: Named[] }>("/api/v1/assets") });
+  const categoriesQuery = useQuery({
+    queryKey: budgetKeys.categories(),
+    queryFn: () => apiFetch<{ data: { id: string; name: string }[] }>("/api/v1/budget/categories"),
+    staleTime: 60_000,
+    retry: false,
+  });
 
   const loan = loanQuery.data?.data ?? null;
   const options: Option[] = [
@@ -164,6 +171,16 @@ export default function LoanDetailPage() {
   }))];
   const subjectName = (value: string) =>
     !value ? "Family" : options.find((o) => o.value === value)?.label ?? "Family";
+  const categories = (categoriesQuery.data?.data ?? []).map((c) => ({ value: c.id, label: c.name }));
+  // A category id with the list not loaded yet is not "no category" — say
+  // nothing rather than claim the loan has none.
+  const categoryLabel = (id: string | null | undefined): string => {
+    if (!id) return "No category";
+    const name = categoriesQuery.data?.data.find((c) => c.id === id)?.name;
+    // Loading, or the categories endpoint refused this role: the loan does
+    // have a category, we just cannot name it — so do not claim it has none.
+    return name ?? "—";
+  };
 
   // Seed the form from the record when it arrives, and again on each entry to
   // edit mode, so a cancelled edit never leaves half a change behind.
@@ -180,7 +197,9 @@ export default function LoanDetailPage() {
       monthly_payment: loan.monthly_payment ?? "",
       due_day: loan.due_day != null ? String(loan.due_day) : "",
       start_date: loan.start_date?.slice(0, 10) ?? "",
+      term_end: loan.term_end?.slice(0, 10) ?? "",
       account_number: loan.account_number ?? "",
+      budget_category_id: loan.budget_category_id ?? "",
       notes: loan.notes ?? "",
     });
     setErrors({});
@@ -270,8 +289,11 @@ export default function LoanDetailPage() {
       notes: values.notes.trim() || null,
       // The 044 fields are only changed when sent; null clears one.
       due_day: dueDay ?? null,
+      term_end: values.term_end || null,
       term_months: term ?? null,
       account_number: values.account_number.trim() || null,
+      // jsonopt.Field: absent keeps the stored category, null clears it.
+      budget_category_id: values.budget_category_id || null,
     };
     save.mutate(body);
   };
@@ -322,6 +344,7 @@ export default function LoanDetailPage() {
           <Row label="Due day">{loan.due_day ? `Day ${loan.due_day} of the month` : "—"}</Row>
           <Row label="Start date">{fmtDate(loan.start_date) ?? "—"}</Row>
           <Row label="Payoff date">{fmtDate(loan.term_end) ?? "—"}</Row>
+          <Row label="Budget category">{categoryLabel(loan.budget_category_id)}</Row>
         </dl>
       </div>
 
@@ -371,8 +394,21 @@ export default function LoanDetailPage() {
           <TextInput label="Due day of month" inputMode="numeric" placeholder="1–31" value={values.due_day ?? ""} error={errors.due_day} onChange={(e) => set("due_day", e.currentTarget.value)} />
           <TextInput label="Term (months)" inputMode="numeric" value={values.term_months ?? ""} error={errors.term_months} onChange={(e) => set("term_months", e.currentTarget.value)} />
           <TextInput label="Start date" type="date" value={values.start_date ?? ""} onChange={(e) => set("start_date", e.currentTarget.value)} />
+          <TextInput label="Payoff date" type="date" value={values.term_end ?? ""} onChange={(e) => set("term_end", e.currentTarget.value)} />
         </div>
         <div className={FIELD}>
+          <Select
+            label="Budget category"
+            description="Which budget line this payment comes out of"
+            data={categories}
+            value={values.budget_category_id || null}
+            onChange={(v) => set("budget_category_id", v ?? "")}
+            placeholder="No category"
+            clearable
+            searchable={categories.length > 8}
+            comboboxProps={{ withinPortal: true }}
+            nothingFoundMessage="No budget categories yet"
+          />
           <TextInput label="Notes" value={values.notes ?? ""} onChange={(e) => set("notes", e.currentTarget.value)} />
         </div>
         {save.isError && (

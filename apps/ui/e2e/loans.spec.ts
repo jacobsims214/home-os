@@ -51,12 +51,18 @@ const LOANS: Body[] = [
 const PROPERTIES = [{ id: "p1", name: "Main house on Longwood Avenue" }];
 const VEHICLES = [{ id: "v1", year: 2019, make: "Honda", model: "Odyssey EX-L" }];
 const ASSETS: Body[] = [];
+const CATEGORIES = [
+  { id: "c-housing", name: "Housing" },
+  { id: "c-debt", name: "Debt payments" },
+];
 
 async function stubLoans(page: Page): Promise<{ posts: Body[]; puts: Body[] }> {
   const captured = { posts: [] as Body[], puts: [] as Body[] };
   await page.route(/\/bff\/properties(\?.*)?$/, (route) => route.fulfill({ json: { data: PROPERTIES } }));
   await page.route(/\/bff\/vehicles(\?.*)?$/, (route) => route.fulfill({ json: { data: VEHICLES } }));
   await page.route(/\/bff\/assets(\?.*)?$/, (route) => route.fulfill({ json: { data: ASSETS } }));
+  // The forms' budget-line picker reads the family's categories (#6032).
+  await page.route(/\/bff\/budget\/categories(\?.*)?$/, (route) => route.fulfill({ json: { data: CATEGORIES } }));
   await page.route(/\/bff\/loans(\?.*)?$/, async (route) => {
     const req = route.request();
     if (req.method() === "POST") {
@@ -149,6 +155,10 @@ test("phone 390: cards with balance, rate, payment and due day; no sideways scro
   await dialog.getByLabel("Rate (%)").fill("7.5");
   await dialog.getByLabel("Monthly payment").fill("240");
   await dialog.getByLabel("Due day of month").fill("20");
+  // The budget line the payment comes out of (#6032), and the payoff date.
+  await formSelect(page, dialog, "Budget category", "Debt payments");
+  await dialog.getByLabel("Payoff date").fill("2030-06-01");
+  await dialog.getByLabel("Account number").fill("ACCT-99");
   await dialog.getByRole("button", { name: "Add loan" }).click();
 
   await expect.poll(() => captured.posts.length).toBe(1);
@@ -160,6 +170,9 @@ test("phone 390: cards with balance, rate, payment and due day; no sideways scro
   expect(post.interest_rate).toBe("7.5");
   expect(post.monthly_payment).toBe("240");
   expect(post.due_day).toBe(20);
+  expect(post.budget_category_id).toBe("c-debt");
+  expect(post.term_end).toBe("2030-06-01");
+  expect(post.account_number).toBe("ACCT-99");
   // Family-level: the picker stayed on "the whole family", so all three are empty.
   expect(post.property_id).toBe("");
   expect(post.vehicle_id).toBe("");
@@ -252,6 +265,11 @@ test("desktop: a table with the same facts, and editing posts one typed FK", asy
   expect(put.property_id).toBe("p1");
   expect(put.vehicle_id).toBe(""); // switching subject is one change
   expect(put.asset_id).toBe("");
+  // The budget line is sent even when the loan has none: null clears it, and
+  // jsonopt.Field reads absent as "keep what is stored", so sending it is what
+  // makes the edit a full replace (#6032).
+  expect(put).toHaveProperty("budget_category_id");
+  expect(put.budget_category_id).toBeNull();
   expect(put.name).toBe("Odyssey loan");
   await expect(page.getByRole("button", { name: "Edit" })).toBeVisible(); // back in view mode
 });
