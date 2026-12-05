@@ -140,6 +140,38 @@ export function useDocumentLinks(fileId: string | undefined, enabled = true) {
   });
 }
 
+/**
+ * Add a link FROM this document (POST /api/v1/links). The body comes from
+ * `newLinkPayload` (lib/documents/entity-links.ts), which mirrors the API's
+ * own rules; the API is still the authority and its 400/404 is what the form
+ * shows.
+ */
+export function useCreateDocumentLink(fileId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Record<string, unknown>) =>
+      apiFetch<{ data: LinkRow }>("/api/v1/links", { method: "POST", body }),
+    onSuccess: () => {
+      // The row appears in this document's list; the other document's page (a
+      // file link is one-directional — the API has no reverse lookup) has
+      // nothing to refresh.
+      void queryClient.invalidateQueries({ queryKey: documentKeys.links(fileId) });
+    },
+  });
+}
+
+/** Remove one link row (DELETE /api/v1/links/{id}). */
+export function useDeleteDocumentLink(fileId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) =>
+      apiFetch<void>(`/api/v1/links/${encodeURIComponent(linkId)}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: documentKeys.links(fileId) });
+    },
+  });
+}
+
 // ─── Upload ──────────────────────────────────────────────────
 
 /** The metadata a person can set at upload time (all optional in the API). */
