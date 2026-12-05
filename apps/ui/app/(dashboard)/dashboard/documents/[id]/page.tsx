@@ -45,6 +45,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
 import {
   Button,
   Card,
@@ -66,16 +67,28 @@ import {
   IconExternalLink,
   IconLink,
   IconPencil,
+  IconPlus,
   IconRefresh,
   IconTag,
   IconTrash,
+  IconX,
 } from "@tabler/icons-react";
 import { NAV_ICON_STROKE } from "@/components/shared/nav-config";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import { canSeeFiles, canWriteFiles } from "@/lib/resource-access";
 import FileTextMarker from "@/components/files/FileTextMarker";
-import { bffPath } from "@/lib/api";
-import { useDeleteDocument, useDocument, useDocumentLinks, usePeople, useUpdateDocument } from "@/lib/documents/api";
+import { bffPath, apiFetch } from "@/lib/api";
+import {
+  useCreateDocumentLink,
+  useDeleteDocument,
+  useDeleteDocumentLink,
+  useDocument,
+  useDocumentLinks,
+  useDocuments,
+  usePeople,
+  useUpdateDocument,
+} from "@/lib/documents/api";
+import { secretKeys } from "@/lib/query-keys";
 import {
   CATEGORIES,
   categoryOf,
@@ -89,10 +102,10 @@ import {
   type Category,
   type Expiry,
 } from "@/lib/documents/model";
-import { attachmentOf, documentLinks, metadataPatch } from "@/lib/documents/entity-links";
+import { attachmentOf, documentLinks, metadataPatch, newLinkPayload, type NewLinkKind } from "@/lib/documents/entity-links";
 import { useHouseholdToday } from "@/lib/today/api";
 import { CategoryIcon, categoryLabel, categoryTint } from "@/components/documents/categories";
-import type { FileRecord } from "@/lib/types/api";
+import type { FileRecord, SecretListResponse } from "@/lib/types/api";
 
 const ICON_STROKE = NAV_ICON_STROKE;
 
@@ -196,6 +209,7 @@ function DocumentDetail({
   const state = textState(file);
   const attachment = attachmentOf(file);
   const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const del = useDeleteDocument(file.id);
 
@@ -320,10 +334,31 @@ function DocumentDetail({
           </section>
 
           <section aria-labelledby="doc-links">
-            <h3 id="doc-links" className="mb-2 text-[13px] font-semibold uppercase tracking-wider" style={{ color: "var(--ink-3)" }}>
-              Linked to
-            </h3>
-            <LinksSection links={links} loading={linksLoading} />
+            <div className="mb-2 flex items-baseline justify-between">
+              <h3 id="doc-links" className="m-0 text-[13px] font-semibold uppercase tracking-wider" style={{ color: "var(--ink-3)" }}>
+                Linked to
+              </h3>
+              {mayWrite && !adding && (
+                <Button
+                  size="compact-sm"
+                  variant="subtle"
+                  leftSection={<IconPlus size={14} stroke={ICON_STROKE} />}
+                  onClick={() => setAdding(true)}
+                  className="max-md:min-h-11"
+                  data-document-link-add
+                >
+                  Add link
+                </Button>
+              )}
+            </div>
+            <LinksSection
+              fileId={file.id}
+              links={links}
+              loading={linksLoading}
+              mayWrite={mayWrite}
+              adding={adding}
+              onDoneAdding={() => setAdding(false)}
+            />
           </section>
 
           <section aria-label="File">
@@ -797,58 +832,242 @@ function MetadataForm({ file, onDone }: { file: FileRecord; onDone: () => void }
 
 // ─── Links ───────────────────────────────────────────────────
 
-function LinksSection({ links, loading }: { links: ReturnType<typeof documentLinks>; loading: boolean }) {
+function LinksSection({
+  fileId,
+  links,
+  loading,
+  mayWrite,
+  adding,
+  onDoneAdding,
+}: {
+  fileId: string;
+  links: ReturnType<typeof documentLinks>;
+  loading: boolean;
+  mayWrite: boolean;
+  adding: boolean;
+  onDoneAdding: () => void;
+}) {
+  const del = useDeleteDocumentLink(fileId);
+
+  const remove = async (linkId: string) => {
+    try {
+      await del.mutateAsync(linkId);
+    } catch {
+      notifications.show({ title: "Couldn't remove the link", message: "Nothing changed. Try again.", color: "red" });
+    }
+  };
+
   if (loading) return <Skeleton height={72} radius="md" />;
-  if (links.length === 0) {
-    return (
-      <Card radius="token-md" p="md" withBorder style={{ background: "var(--surface-2)" }} data-document-links-empty>
-        <Text size="sm" style={{ color: "var(--ink-2)", lineHeight: 1.5 }}>
-          Nothing is linked to this document yet. Links are made from a bill, a vehicle, a person or a thing — the
-          &ldquo;Linked to&rdquo; row on that record.
-        </Text>
-      </Card>
-    );
-  }
   return (
-    <div className="overflow-hidden rounded-token-md border border-line bg-surface" data-document-links>
-      {links.map((l) => {
-        const body = (
-          <>
-            <span aria-hidden style={{ width: 32, height: 32, flex: "none", display: "grid", placeItems: "center", borderRadius: 8, background: "var(--surface-2)", color: "var(--ink-2)" }}>
-              <IconLink size={16} stroke={ICON_STROKE} />
-            </span>
-            <span style={{ flex: 1, minWidth: 0 }}>
-              <span style={{ display: "block", fontWeight: 500, fontSize: 14, overflowWrap: "anywhere" }}>{l.title}</span>
-              <span style={{ display: "block", fontSize: 12, color: "var(--ink-3)" }}>{l.detail}</span>
-            </span>
-            {l.href && <IconExternalLink size={16} stroke={ICON_STROKE} aria-hidden style={{ color: "var(--ink-3)", flex: "none" }} />}
-          </>
-        );
-        const style: React.CSSProperties = {
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          minHeight: 52,
-          padding: "8px 14px",
-          borderBottom: "1px solid var(--line)",
-          color: "inherit",
-          textDecoration: "none",
-        };
-        return l.href && l.external ? (
-          <a key={l.id} href={l.href} target="_blank" rel="noopener noreferrer" style={style} data-document-link={l.kind}>
-            {body}
-          </a>
-        ) : l.href ? (
-          <Link key={l.id} href={l.href} style={style} data-document-link={l.kind}>
-            {body}
-          </Link>
-        ) : (
-          <div key={l.id} style={style} data-document-link={l.kind}>
-            {body}
-          </div>
-        );
-      })}
-    </div>
+    <Stack gap="sm">
+      {adding && <AddLinkForm fileId={fileId} onDone={onDoneAdding} />}
+      {links.length === 0 ? (
+        <Card radius="token-md" p="md" withBorder style={{ background: "var(--surface-2)" }} data-document-links-empty>
+          <Text size="sm" style={{ color: "var(--ink-2)", lineHeight: 1.5 }}>
+            {mayWrite
+              ? "Nothing else is linked to this document yet. Add a web page, another document or a credential it belongs with."
+              : "Nothing else is linked to this document yet."}
+          </Text>
+        </Card>
+      ) : (
+        <div className="overflow-hidden rounded-token-md border border-line bg-surface" data-document-links>
+          {links.map((l) => {
+            const body = (
+              <>
+                <span aria-hidden style={{ width: 32, height: 32, flex: "none", display: "grid", placeItems: "center", borderRadius: 8, background: "var(--surface-2)", color: "var(--ink-2)" }}>
+                  <IconLink size={16} stroke={ICON_STROKE} />
+                </span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: "block", fontWeight: 500, fontSize: 14, overflowWrap: "anywhere" }}>{l.title}</span>
+                  <span style={{ display: "block", fontSize: 12, color: "var(--ink-3)" }}>{l.detail}</span>
+                </span>
+                {l.href && <IconExternalLink size={16} stroke={ICON_STROKE} aria-hidden style={{ color: "var(--ink-3)", flex: "none" }} />}
+              </>
+            );
+            const style: React.CSSProperties = {
+              display: "flex",
+              flex: 1,
+              alignItems: "center",
+              gap: 12,
+              minHeight: 52,
+              padding: "8px 14px",
+              color: "inherit",
+              textDecoration: "none",
+              minWidth: 0,
+            };
+            const row = l.href && l.external ? (
+              <a href={l.href} target="_blank" rel="noopener noreferrer" style={style} data-document-link={l.kind}>
+                {body}
+              </a>
+            ) : l.href ? (
+              <Link href={l.href} style={style} data-document-link={l.kind}>
+                {body}
+              </Link>
+            ) : (
+              <div style={style} data-document-link={l.kind}>
+                {body}
+              </div>
+            );
+            // The remove control is a SIBLING of the row, never inside it: the
+            // row is a link, and a button nested in an anchor is neither valid
+            // HTML nor reachable by keyboard without also opening the link.
+            return (
+              <div key={l.id} style={{ display: "flex", alignItems: "center", borderBottom: "1px solid var(--line)" }}>
+                {row}
+                {mayWrite && (
+                  <Button
+                    size="compact-sm"
+                    variant="subtle"
+                    color="red"
+                    aria-label={`Remove the link to ${l.title}`}
+                    loading={del.isPending && del.variables === l.id}
+                    onClick={() => void remove(l.id)}
+                    data-document-link-remove
+                    style={{ flex: "none", marginRight: 8 }}
+                  >
+                    <IconX size={16} stroke={ICON_STROKE} aria-hidden />
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Stack>
+  );
+}
+
+/**
+ * "Add a link": the three kinds the API accepts (internal/link/handler.go
+ * LinkTypes), each collecting exactly what its row needs. The payload is built
+ * by `newLinkPayload`, which is where the API's rules live.
+ */
+function AddLinkForm({ fileId, onDone }: { fileId: string; onDone: () => void }) {
+  const [kind, setKind] = useState<NewLinkKind>("url");
+  const [title, setTitle] = useState("");
+  const [url, setUrl] = useState("");
+  const [targetId, setTargetId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const create = useCreateDocumentLink(fileId);
+
+  // The candidates for a file link: the household's other documents. Fetched
+  // only while that kind is chosen, so a url or credential link costs no read.
+  const docsQ = useDocuments({}, kind === "file");
+  const docOptions = (docsQ.data?.data ?? [])
+    .filter((d) => d.id !== fileId)
+    .map((d) => ({ value: d.id, label: displayTitle(d) }));
+
+  // A credential is only a name here: its page needs the master password, so
+  // the picker never decrypts anything (the secret list is metadata only).
+  const secretsQ = useQuery({
+    queryKey: secretKeys.listByEntity("household", ""),
+    queryFn: () => apiFetch<SecretListResponse>("/api/v1/secrets"),
+    enabled: kind === "secret",
+    retry: false,
+  });
+  const secretOptions = (secretsQ.data?.data ?? []).map((s) => ({ value: s.id, label: s.name }));
+
+  const save = async () => {
+    const built = newLinkPayload(fileId, { kind, title, url, targetId: targetId ?? "" });
+    if ("error" in built) {
+      setError(built.error);
+      return;
+    }
+    setError(null);
+    try {
+      await create.mutateAsync(built.body);
+      notifications.show({ title: "Linked", message: `${title.trim()} is now linked to this document.`, color: "green" });
+      onDone();
+    } catch (e) {
+      // The API's 400/404 says which rule was broken ("link_type must be…",
+      // "entity not found" for a record of another family). Pass it on.
+      const apiMessage =
+        e && typeof e === "object" && "body" in e
+          ? (e as { body?: { error?: { message?: unknown } } }).body?.error?.message
+          : undefined;
+      setError(typeof apiMessage === "string" && apiMessage ? apiMessage : "Couldn't save the link. Nothing changed — try again.");
+    }
+  };
+
+  return (
+    <Card radius="token-md" p="md" withBorder data-document-link-form>
+      <Stack gap="sm">
+        <Select
+          label="What is it"
+          data={[
+            { value: "url", label: "A web page" },
+            { value: "file", label: "Another document" },
+            { value: "secret", label: "A credential" },
+          ]}
+          value={kind}
+          onChange={(v) => {
+            setKind((v as NewLinkKind) ?? "url");
+            setTargetId(null);
+            setError(null);
+          }}
+          allowDeselect={false}
+          classNames={{ input: "max-md:min-h-11 max-md:text-base" }}
+          data-document-link-kind
+        />
+        {kind === "url" && (
+          <TextInput
+            label="Address"
+            placeholder="https://…"
+            value={url}
+            onChange={(e) => setUrl(e.currentTarget.value)}
+            classNames={{ input: "max-md:min-h-11 max-md:text-base" }}
+            data-document-link-url
+          />
+        )}
+        {kind === "file" && (
+          <Select
+            label="Document"
+            placeholder="Choose a document"
+            searchable
+            data={docOptions}
+            value={targetId}
+            onChange={setTargetId}
+            nothingFoundMessage={docsQ.isLoading ? "Loading…" : "No other documents yet"}
+            classNames={{ input: "max-md:min-h-11 max-md:text-base" }}
+            data-document-link-file
+          />
+        )}
+        {kind === "secret" && (
+          <Select
+            label="Credential"
+            placeholder="Choose a credential"
+            searchable
+            data={secretOptions}
+            value={targetId}
+            onChange={setTargetId}
+            nothingFoundMessage={secretsQ.isLoading ? "Loading…" : "No credentials yet — add one in Settings"}
+            classNames={{ input: "max-md:min-h-11 max-md:text-base" }}
+            data-document-link-secret
+          />
+        )}
+        <TextInput
+          label="Name"
+          description="What the family will read on the row"
+          value={title}
+          onChange={(e) => setTitle(e.currentTarget.value)}
+          classNames={{ input: "max-md:min-h-11 max-md:text-base" }}
+          data-document-link-title
+        />
+        {error && (
+          <Text size="sm" role="alert" style={{ color: "var(--danger)" }} data-document-link-error>
+            {error}
+          </Text>
+        )}
+        <Group gap={8} justify="flex-end">
+          <Button variant="default" onClick={onDone} disabled={create.isPending} className="max-md:min-h-11">
+            Cancel
+          </Button>
+          <Button onClick={save} loading={create.isPending} className="max-md:min-h-11" data-document-link-save>
+            Add link
+          </Button>
+        </Group>
+      </Stack>
+    </Card>
   );
 }
 

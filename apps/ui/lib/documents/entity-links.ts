@@ -175,6 +175,65 @@ export function documentLinks(rows: readonly LinkRow[] | undefined): DocumentLin
   return out;
 }
 
+// ─── Making a link ───────────────────────────────────────────
+
+export type NewLinkKind = "url" | "file" | "secret";
+
+/** What the "Add a link" form collects, before it becomes an API body. */
+export interface NewLinkDraft {
+  kind: NewLinkKind;
+  /** The family's label: "Renewal letter", "Bank login". Never blank. */
+  title: string;
+  /** The address, for a url link only. */
+  url: string;
+  /** The other record's id (a file or a secret), for those kinds only. */
+  targetId: string;
+}
+
+/**
+ * The body POST /api/v1/links takes, or the message to show instead.
+ *
+ * The API's own rules (internal/link/handler.go): link_type is one of url /
+ * file / secret, title is required, a url link needs a non-blank http(s) url,
+ * and a file/secret link needs link_id — which the DB trigger then resolves to
+ * prove it is the same family. The form mirrors those rules so the request is
+ * not sent to be refused; the API stays the authority (it answers 400/404 and
+ * the page shows what it said).
+ */
+export function newLinkPayload(
+  entityId: string,
+  draft: NewLinkDraft,
+): { body: Record<string, unknown> } | { error: string } {
+  const title = draft.title.trim();
+  if (!title) return { error: "Give the link a name — that is what the family will read." };
+
+  if (draft.kind === "url") {
+    // safeUrl is the renderer's gate too: storing a javascript: URL would make
+    // a row that can never be opened, so it is refused at the form instead.
+    const href = safeUrl(draft.url);
+    if (!href) return { error: "Enter a web address starting with http:// or https://." };
+    return {
+      body: { entity_type: "file", entity_id: entityId, link_type: "url", link_id: href, title, url: href },
+    };
+  }
+
+  const targetId = draft.targetId.trim();
+  if (!targetId) {
+    return {
+      error:
+        draft.kind === "file"
+          ? "Choose the document this one is related to."
+          : "Choose the credential this document belongs with.",
+    };
+  }
+  if (draft.kind === "file" && targetId === entityId) {
+    return { error: "A document can't be linked to itself." };
+  }
+  // link_id for a record link is the id itself: the DB's link_target_check
+  // requires a UUID there, and the API's trigger proves it is same-family.
+  return { body: { entity_type: "file", entity_id: entityId, link_type: draft.kind, link_id: targetId, title } };
+}
+
 // ─── Tag editing ─────────────────────────────────────────────
 
 /** Parse a TagsInput value list into the API's tag array (trimmed, unique). */

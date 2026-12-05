@@ -1,7 +1,7 @@
 // Run: npm test (node --test strips the TypeScript types natively).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { attachmentOf, documentLinks, entityHref, entityNoun, metadataPatch, safeUrl, tagsForApi } from "./entity-links.ts";
+import { attachmentOf, documentLinks, entityHref, entityNoun, metadataPatch, newLinkPayload, safeUrl, tagsForApi } from "./entity-links.ts";
 
 test("attachmentOf names the record a document belongs to, and routes only to pages that exist", () => {
   assert.deepEqual(attachmentOf({ entity_type: "bill", entity_id: "b1" }), {
@@ -119,4 +119,34 @@ test("metadataPatch sends only what changed: absent keeps, null clears", () => {
     person_id: null,
     tags: ["auto", "odyssey"],
   });
+});
+
+test("newLinkPayload builds the body the API accepts, and refuses what it would 400", () => {
+  // A url link: the address is the target, and only http(s) is stored (a
+  // javascript: row would be unopenable, so the form refuses it first).
+  assert.deepEqual(newLinkPayload("f1", { kind: "url", title: "  Policy page ", url: "https://progressive.com", targetId: "" }), {
+    body: {
+      entity_type: "file",
+      entity_id: "f1",
+      link_type: "url",
+      link_id: "https://progressive.com/",
+      title: "Policy page",
+      url: "https://progressive.com/",
+    },
+  });
+  assert.match(newLinkPayload("f1", { kind: "url", title: "x", url: "javascript:alert(1)", targetId: "" }).error, /http/);
+
+  // A record link: link_id IS the id (the DB check wants a UUID there).
+  assert.deepEqual(newLinkPayload("f1", { kind: "file", title: "Renewal", url: "", targetId: "f2" }), {
+    body: { entity_type: "file", entity_id: "f1", link_type: "file", link_id: "f2", title: "Renewal" },
+  });
+  assert.deepEqual(newLinkPayload("f1", { kind: "secret", title: "Bank login", url: "", targetId: "s1" }), {
+    body: { entity_type: "file", entity_id: "f1", link_type: "secret", link_id: "s1", title: "Bank login" },
+  });
+
+  // The rules the API enforces, said in the form so no bad request is sent.
+  assert.match(newLinkPayload("f1", { kind: "file", title: " ", url: "", targetId: "f2" }).error, /name/);
+  assert.match(newLinkPayload("f1", { kind: "file", title: "x", url: "", targetId: "" }).error, /Choose the document/);
+  assert.match(newLinkPayload("f1", { kind: "secret", title: "x", url: "", targetId: "" }).error, /credential/);
+  assert.match(newLinkPayload("f1", { kind: "file", title: "x", url: "", targetId: "f1" }).error, /itself/);
 });
