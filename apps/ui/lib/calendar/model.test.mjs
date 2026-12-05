@@ -7,6 +7,8 @@ import {
   billReading,
   buildAgenda,
   canWriteIn,
+  isSystemCalendar,
+  systemCalendarReason,
   dueLabel,
   emptyReason,
   civilInstant,
@@ -432,4 +434,25 @@ test("a missing day table is reported, so the grid can say why it can't draw", (
   assert.equal(missingDayTable(undefined), true);
   assert.equal(missingDayTable([]), true);
   assert.equal(missingDayTable([{ local_date: "2026-11-17", weekday: "Tuesday" }]), false);
+});
+
+// ── calendars: which ones the household manages (#6058) ─────
+
+test("bills and maintenance are the system's; family, properties, vehicles and custom are the household's", () => {
+  assert.equal(isSystemCalendar({ id: "b", name: "Bills", type: "bills", color: "" }), true);
+  assert.equal(isSystemCalendar({ id: "m", name: "Maintenance", type: "maintenance", color: "" }), true);
+  for (const type of ["family", "properties", "vehicles", "custom"]) {
+    assert.equal(isSystemCalendar({ id: type, name: type, type, color: "" }), false, type);
+  }
+  assert.equal(isSystemCalendar(null), false, "no calendar yet is not a system calendar");
+});
+
+test("a refused system calendar says where it IS changed, not just that it can't be", () => {
+  assert.match(systemCalendarReason("bills"), /Money/);
+  assert.match(systemCalendarReason("maintenance"), /Upkeep/);
+  for (const type of ["bills", "maintenance"]) {
+    // The sentence has to name a place the person can go, or it is a dead end.
+    assert.match(systemCalendarReason(type), /Change (a bill|a task) in/);
+  }
+  assert.match(systemCalendarReason("custom"), /can't be renamed or deleted here/);
 });

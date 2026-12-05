@@ -146,6 +146,8 @@ var expectedAccess = map[string][]string{
 
 	"GET /api/v1/calendars":                          sitters,
 	"POST /api/v1/calendars":                         family,
+	"PATCH /api/v1/calendars/{id}":                   family,
+	"DELETE /api/v1/calendars/{id}":                  family,
 	"GET /api/v1/calendars/events":                   sitters,
 	"GET /api/v1/calendars/{id}/events":              sitters,
 	"POST /api/v1/calendars/{id}/events":             family,

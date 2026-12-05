@@ -13,7 +13,7 @@
  * one lesson instead of the term's.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
 import { personKeys } from "@/lib/query-keys";
 import { shouldRetrySessionRead } from "@/lib/auth/session-readiness";
 import { useCurrentHousehold, useNavRole } from "@/components/shared/use-nav-role";
@@ -163,6 +163,83 @@ export function useUpdateEvent() {
       apiFetch<{ data: CalEvent }>(`/api/v1/calendars/${calendarId}/events/${eventId}`, { method: "PATCH", body }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: calendarKeys.all });
+      qc.invalidateQueries({ queryKey: ["calendars"] });
+    },
+  });
+}
+
+// ── calendars: create, rename, delete ───────────────────────
+//
+// The `calendars` object (not the events on it). Bills and maintenance are the
+// mirror of Money and Upkeep and are refused by the API with a 409 carrying
+// the reason; the UI never offers the action on them (calendars editing rule
+// in model.ts), so the refusal is the backstop, not the first line.
+
+/**
+ * The API's own sentence for a refused write ({"error":{"code","message"}}),
+ * or null. A 409 from a rename/delete of a system calendar carries the reason
+ * in that message, and the dialog shows it as it is: a refusal that explains
+ * itself is the whole point of the guard.
+ */
+export function apiErrorMessage(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null;
+  const body = err.body as { error?: { message?: unknown } } | undefined;
+  const message = body?.error?.message;
+  return typeof message === "string" && message.trim() !== "" ? message : null;
+}
+
+/** The kinds a person may create. bills/maintenance are the API's business. */
+export interface CalendarBody {
+  name: string;
+  type: string;
+  color?: string;
+  property_id?: string | null;
+}
+
+/** POST /api/v1/calendars — a custom (or family/vehicles/properties) calendar. */
+export function useCreateCalendar() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CalendarBody) => apiFetch<{ data: CalendarRow }>("/api/v1/calendars", { method: "POST", body }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: calendarKeys.calendars() });
+      qc.invalidateQueries({ queryKey: ["calendars"] });
+    },
+  });
+}
+
+/**
+ * PATCH /api/v1/calendars/{id} — rename a calendar.
+ *
+ * The API refuses a system calendar (bills/maintenance) with 409 and a
+ * sentence naming where it IS changed; the dialog shows that message as it
+ * is, so a refusal reads as an explanation rather than "that didn't save".
+ */
+export function useRenameCalendar() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      apiFetch<{ data: CalendarRow }>(`/api/v1/calendars/${id}`, { method: "PATCH", body: { name } }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: calendarKeys.calendars() });
+      qc.invalidateQueries({ queryKey: ["calendars"] });
+    },
+  });
+}
+
+/**
+ * DELETE /api/v1/calendars/{id} — remove a calendar and its events.
+ *
+ * Same refusal as rename for a system calendar: its entries are bills or
+ * maintenance tasks, and deleting the calendar would either lose their sync
+ * target or be undone by it.
+ */
+export function useDeleteCalendar() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => apiFetch<void>(`/api/v1/calendars/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: calendarKeys.calendars() });
       qc.invalidateQueries({ queryKey: ["calendars"] });
     },
   });
