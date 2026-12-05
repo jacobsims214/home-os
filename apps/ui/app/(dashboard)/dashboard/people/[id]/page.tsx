@@ -37,6 +37,22 @@
  * notes are DELETED with the person, and repeats the call with ?confirm=true
  * only after the person agrees. A 409 LINKED_MEMBER is a different answer and
  * is shown as itself: remove the member, not the person.
+ *
+ * The exact sentence is built by `personDeleteWarning()`
+ * (components/person/person-facts.ts) from the schema — see its comment for
+ * every FK. Two things it says that the counts alone do not: the person's
+ * *preferences* go too (FK cascade), and *document links about them* are
+ * destroyed without ever being counted by person_reference_counts (063), so
+ * the UI names them rather than let them vanish quietly.
+ *
+ * COLOUR (#6030). `people.color` is NOT NULL, draws this page's avatar and is
+ * the one field of the record the edit form does not carry: `PUT` replaces the
+ * text fields and leaves it alone, and it has its own route (PATCH, #4821) and
+ * its own rule (the person, or a manager). The picker is here because the
+ * Members page — the only other caller of PATCH — lists memberships, so a
+ * person with NO LOGIN (a child, a grandparent, the nanny) had no way to be
+ * recoloured anywhere in the UI. `canSetColorFor` decides who sees it; the API
+ * still enforces it.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -55,10 +71,12 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { personKeys } from "@/lib/query-keys";
 import { householdToday } from "@/lib/today/agenda";
 import { useCurrentHousehold, useNavRole } from "@/components/shared/use-nav-role";
-import { canManageMembers, paletteVar } from "@/lib/members/roles";
+import { PALETTE_LABELS, canManageMembers, canSetColorFor, isPaletteColor, paletteVar } from "@/lib/members/roles";
+import { useSetColor, useViewerId } from "@/lib/members/api";
 import DetailPageLayout from "@/components/layout/DetailPageLayout";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { TextInput } from "@/components/ui";
+import PersonColorDialog from "@/components/person/PersonColorDialog";
 import {
   allergyEntries,
   allergyNote,
@@ -66,6 +84,8 @@ import {
   bornValue,
   initials,
   isAccount,
+  isSelfPerson,
+  personDeleteWarning,
   personEditBody,
   personSubtitle,
   preferenceCategory,
@@ -74,6 +94,7 @@ import {
   schoolValue,
   splitAllergies,
   type PersonLike,
+  type PersonReferenceCounts,
   type PreferenceLike,
 } from "@/components/person/person-facts";
 
@@ -85,13 +106,7 @@ interface Person extends PersonLike {
 }
 
 /** The 409 CONFIRM_REQUIRED body: the counts of what points at the person. */
-interface ReferenceCounts {
-  notes: number;
-  documents: number;
-  list_items: number;
-  meal_ratings: number;
-  events: number;
-}
+type ReferenceCounts = PersonReferenceCounts;
 
 /** The editable fields, in form order. */
 const EDIT_FIELDS = ["display_name", "relationship", "birthdate", "school", "grade", "notes"] as const;
@@ -138,25 +153,6 @@ function Row({
   );
 }
 
-/** The 409 body's counts as a sentence, and the same counts as a confirm message. */
-function referenceLines(refs: ReferenceCounts): { lines: string[]; warn: string | null } {
-  const lines: string[] = [];
-  if (refs.notes > 0) lines.push(`${refs.notes} ${refs.notes === 1 ? "note" : "notes"} about them`);
-  if (refs.documents > 0) lines.push(`${refs.documents} ${refs.documents === 1 ? "document" : "documents"}`);
-  if (refs.list_items > 0) lines.push(`${refs.list_items} list ${refs.list_items === 1 ? "item" : "items"}`);
-  if (refs.meal_ratings > 0)
-    lines.push(`${refs.meal_ratings} meal ${refs.meal_ratings === 1 ? "rating" : "ratings"}`);
-  if (refs.events > 0) lines.push(`${refs.events} ${refs.events === 1 ? "event" : "events"}`);
-  // Notes are the ones that are LOST: the API deletes them with the person and
-  // only unlinks the rest (api/people-preferences.md). Saying so is the whole
-  // point of asking again, so it is never buried.
-  const warn =
-    refs.notes > 0
-      ? `Their ${refs.notes === 1 ? "note is" : "notes are"} deleted with them. Everything else stays, unlinked.`
-      : "Nothing is deleted except the person and their preferences.";
-  return { lines, warn };
-}
-
 /** "documents" / "events" links: the existing hubs, filtered by this person. */
 function RelatedLinks({ person }: { person: Person }) {
   // The Documents hub already narrows by person (GET /files?person_id=), and
@@ -192,9 +188,17 @@ export default function PersonDetailPage() {
   const household = useCurrentHousehold();
   const role = useNavRole();
   const mayManage = canManageMembers(role);
+  // Delete is a manager's act (the API refuses anyone else); colour is not: a
+  // family_member may recolour their OWN record (#4821). Both rules are the
+  // Members page's helpers. `enabled` keeps the extra request to the roles it
+  // can decide for: a manager may recolour anyone, so who the viewer is says
+  // nothing about them. GET /auth/me answers the user flat (lib/members/api.ts).
+  const viewer = useViewerId(!mayManage);
+  const setColor = useSetColor();
 
   const [isEditing, setIsEditing] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
+  const [showColor, setShowColor] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const [allergyDraft, setAllergyDraft] = useState("");
   const [nameError, setNameError] = useState<string | undefined>();
@@ -304,6 +308,31 @@ export default function PersonDetailPage() {
     remove.mutate(false);
   };
 
+  /**
+   * PATCH {color} — the one field PUT deliberately leaves alone. The shared
+   * `useSetColor()` already invalidates both `personKeys.all` (this page's
+   * avatar) and the Members roster, so the two surfaces cannot disagree about
+   * a colour when this dialog closes.
+   */
+  const saveColor = (color: string) => {
+    setColor.mutate(
+      { personId: id, color },
+      {
+        onSuccess: () => {
+          setShowColor(false);
+          notifications.show({ message: "Colour saved", color: "teal" });
+        },
+        onError: (err: Error) => {
+          notifications.show({
+            title: "Couldn't save the colour",
+            message: err instanceof Error ? err.message : "Try again",
+            color: "red",
+          });
+        },
+      },
+    );
+  };
+
   const closeDelete = () => {
     if (remove.isPending) return;
     setShowDelete(false);
@@ -314,20 +343,50 @@ export default function PersonDetailPage() {
   const title = person?.display_name ?? "Person";
   const avatarBg = person ? paletteVar(person.color) : null;
 
+  // #4821's rule, from the same helper the Members page uses: a manager for
+  // anyone, a family_member for their own record only, nobody else. A person
+  // with no login is never "you", so a family_member gets no picker on a
+  // child's page — and the API would answer 403 anyway.
+  const mayRecolour = person ? canSetColorFor(role, { isSelf: isSelfPerson(person, viewer.data?.id) }) : false;
+  // Every person HAS a colour (NOT NULL, defaulted from the id in 071), so the
+  // name is only ever blank if the value somehow is not a palette name — in
+  // which case the avatar falls back and the row says so rather than guessing.
+  const colourName = person && isPaletteColor(person.color) ? PALETTE_LABELS[person.color] : "";
+
   /** The head the mockup draws between the title bar and the sections. */
   const head =
     person && !isEditing ? (
       <div className="flex items-center gap-3.5 pb-4" data-person-head>
-        <span
-          aria-hidden
-          className={
-            "grid size-14 shrink-0 place-items-center rounded-full text-base font-semibold " +
-            (avatarBg ? "text-white" : "bg-accent-soft text-accent")
-          }
-          style={avatarBg ? { background: avatarBg } : undefined}
-        >
-          {initials(person.display_name)}
-        </span>
+        {mayRecolour ? (
+          // The avatar IS the colour, so it is the control that changes it —
+          // with a spoken label, because the disc itself is aria-hidden text.
+          <button
+            type="button"
+            onClick={() => setShowColor(true)}
+            aria-label={`Change ${title}'s colour`}
+            aria-haspopup="dialog"
+            data-person-color-open
+            className={
+              "grid size-14 shrink-0 place-items-center rounded-full text-base font-semibold transition-shadow " +
+              "hover:shadow-token-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent " +
+              (avatarBg ? "text-white" : "bg-accent-soft text-accent")
+            }
+            style={avatarBg ? { background: avatarBg } : undefined}
+          >
+            <span aria-hidden>{initials(person.display_name)}</span>
+          </button>
+        ) : (
+          <span
+            aria-hidden
+            className={
+              "grid size-14 shrink-0 place-items-center rounded-full text-base font-semibold " +
+              (avatarBg ? "text-white" : "bg-accent-soft text-accent")
+            }
+            style={avatarBg ? { background: avatarBg } : undefined}
+          >
+            {initials(person.display_name)}
+          </span>
+        )}
         <div className="min-w-0">
           <h3 className="text-[22px] font-semibold leading-tight tracking-tight text-ink [overflow-wrap:anywhere]">
             {person.display_name}
@@ -411,6 +470,33 @@ export default function PersonDetailPage() {
           <Row field="birthdate" label="Birthday" value={born} />
           <Row field="school" label="School" value={schoolAndGrade || "\u2014"} />
           <Row field="notes" label="Notes" value={person.notes || "\u2014"} />
+          {/* The colour, NAMED as well as drawn: it decides their avatar here
+              and their events on the calendar and lists, so it belongs with
+              the rest of the record and not only inside a tap on the dot. */}
+          <Row
+            field="color"
+            label="Colour"
+            value={
+              <span className="flex flex-wrap items-center gap-2">
+                <span
+                  aria-hidden
+                  className="size-3.5 shrink-0 rounded-full border border-line"
+                  style={avatarBg ? { background: avatarBg } : undefined}
+                />
+                <span>{colourName || "Unset"}</span>
+                {mayRecolour && (
+                  <button
+                    type="button"
+                    onClick={() => setShowColor(true)}
+                    aria-haspopup="dialog"
+                    className="min-h-11 rounded-token-sm px-2 text-sm font-medium text-accent underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:min-h-0"
+                  >
+                    Change
+                  </button>
+                )}
+              </span>
+            }
+          />
         </dl>
       </div>
 
@@ -497,19 +583,15 @@ export default function PersonDetailPage() {
     </Stack>
   );
 
-  // The confirm message: the API's counts when it gave them (CONFIRM_REQUIRED),
-  // or an honest sentence when it did not (LINKED_MEMBER).
-  const refLines = refs ? referenceLines(refs) : null;
+  // The confirm message. A 409 either says "remove the member instead", or it
+  // hands over the counts — and then personDeleteWarning() turns them into what
+  // actually happens, from the schema rather than from memory. The counts are
+  // not repeated: the warning already names each one with its number, on the
+  // side of the ledger (deleted / kept-and-unlinked) that it belongs to.
   const deleteMessage = linkedMember
     ? "This person is a household member, so they cannot be deleted. Remove the member in Members instead — that unlinks the person, and then this page can delete them."
-    : refs && refLines
-      ? [
-          `${title} still has ${refLines.lines.join(", ")}.`,
-          refLines.warn ?? "",
-          `Delete ${title} anyway? This cannot be undone.`,
-        ]
-          .filter(Boolean)
-          .join(" ")
+    : refs
+      ? `${personDeleteWarning(refs)} Delete ${title}? This cannot be undone.`
       : `Delete ${title}? This cannot be undone.`;
 
   return (
@@ -555,6 +637,19 @@ export default function PersonDetailPage() {
         </p>
       )}
       {person && (isEditing ? edit : view)}
+
+      {showColor && person && (
+        <PersonColorDialog
+          personName={person.display_name}
+          current={person.color}
+          saving={setColor.isPending}
+          onClose={() => {
+            if (setColor.isPending) return;
+            setShowColor(false);
+          }}
+          onSave={saveColor}
+        />
+      )}
 
       <ConfirmDialog
         open={showDelete}
