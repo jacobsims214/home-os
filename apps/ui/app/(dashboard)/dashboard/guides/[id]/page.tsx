@@ -37,6 +37,11 @@
  * `components/guides/GuideEditor.tsx`, opened from the header or by
  * `?edit=1` (the list's "New guide" flow links there), and `?tab=history`
  * opens it on the revision list.
+ *
+ * Delete (HOME-OS-6042) is the header's third action, drawn for writers only
+ * and handled by `components/guides/GuideDeleteButton.tsx`: the confirm, the
+ * DELETE and the trip back to the list live there, so this page only places
+ * the button beside the other two.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -49,6 +54,7 @@ import { apiFetch } from "@/lib/api";
 import { guideKeys } from "@/lib/query-keys";
 import { GuideStepBody } from "@/components/guides/GuideBody";
 import GuideEditor from "@/components/guides/GuideEditor";
+import GuideDeleteButton from "@/components/guides/GuideDeleteButton";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import {
   formatGuideDate,
@@ -326,6 +332,14 @@ export default function GuidePage() {
               >
                 History
               </button>
+              {/* Destructive and last: it sits after Edit and History, and
+                  only turns red on hover/focus, so it never reads as the
+                  page's main action. */}
+              <GuideDeleteButton
+                guideId={guide.id}
+                title={guide.title}
+                className={`${iconButton} hover:bg-warn-bg hover:text-danger`}
+              />
             </>
           ) : undefined
         }
