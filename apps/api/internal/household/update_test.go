@@ -308,12 +308,18 @@ func TestHouseholdUpdate_Validation(t *testing.T) {
 		want  int
 		match string
 	}{
-		{"empty object", map[string]any{}, http.StatusBadRequest, "name or timezone is required"},
+		{"empty object", map[string]any{}, http.StatusBadRequest, "name, timezone or default_property_id is required"},
 		{"null name", map[string]any{"name": nil}, http.StatusBadRequest, "name must be a string"},
 		{"blank name", map[string]string{"name": "   "}, http.StatusBadRequest, "name is required"},
 		{"null timezone", map[string]any{"timezone": nil}, http.StatusBadRequest, "IANA time zone name"},
 		{"numeric timezone", map[string]any{"timezone": 5}, http.StatusBadRequest, "IANA time zone name"},
-		{"only an unknown key", map[string]string{"tz": "UTC"}, http.StatusBadRequest, "name or timezone is required"},
+		{"only an unknown key", map[string]string{"tz": "UTC"}, http.StatusBadRequest, "name, timezone or default_property_id is required"},
+		// default_property_id (#6057): "" is refused rather than treated as
+		// null, so a UI bug that sends an empty select cannot silently wipe the
+		// family's default; a non-UUID is refused too.
+		{"empty default_property_id", map[string]string{"default_property_id": ""}, http.StatusBadRequest, "property UUID or null"},
+		{"non-uuid default_property_id", map[string]string{"default_property_id": "the-big-house"}, http.StatusBadRequest, "property UUID or null"},
+		{"numeric default_property_id", map[string]any{"default_property_id": 7}, http.StatusBadRequest, "property UUID or null"},
 		// A client may PATCH back the whole object it read: extra keys are
 		// ignored, and settings are not writable through this route.
 		{"extra keys are ignored", map[string]any{
@@ -368,4 +374,148 @@ func TestHouseholdUpdate_DemotionAppliesAtOnce(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	name, _ := f.stored(t, f.hhID)
 	assert.Equal(t, "Before Demotion", name)
+}
+
+// #6057: the family's default property — the house a new record is filed under
+// when nobody picks one — can be set and cleared from Settings. The column has
+// existed since migration 017 and is guarded by 093's same-family composite FK,
+// but nothing read or wrote it, so it was unreachable from the product.
+
+// setDefaultProperty wraps a default_property_id for the PATCH body. A nil id
+// is the explicit null that CLEARS the default (a real state, unlike name and
+// timezone where null is refused).
+func setDefaultProperty(id *string) map[string]any {
+	if id == nil {
+		return map[string]any{"default_property_id": nil}
+	}
+	return map[string]any{"default_property_id": *id}
+}
+
+// property inserts a house and returns its id, in the given household.
+func (f *ufix) property(t *testing.T, householdID, name string) string {
+	t.Helper()
+	var id string
+	require.NoError(t, f.pool.QueryRow(context.Background(),
+		`INSERT INTO properties (household_id, name) VALUES ($1, $2) RETURNING id::text`,
+		householdID, name).Scan(&id))
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `DELETE FROM properties WHERE id = $1`, id)
+	})
+	return id
+}
+
+// storedDefault reads default_property_id straight from Postgres.
+func (f *ufix) storedDefault(t *testing.T, householdID string) *string {
+	t.Helper()
+	var id *string
+	require.NoError(t, f.pool.QueryRow(context.Background(),
+		`SELECT default_property_id::text FROM households WHERE id = $1`, householdID).Scan(&id))
+	return id
+}
+
+func TestHouseholdUpdate_DefaultProperty(t *testing.T) {
+	f := newUFix(t)
+	ownerTok, _ := f.member(t, f.hhID, auth.RoleOwner)
+	house := f.property(t, f.hhID, "Main house")
+
+	t.Run("starts unset and is set by an owner", func(t *testing.T) {
+		assert.Nil(t, f.storedDefault(t, f.hhID), "a family starts with no default")
+
+		rec := f.patch(f.hhID, ownerTok, "", setDefaultProperty(&house))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var got struct {
+			Data struct {
+				DefaultPropertyID *string `json:"default_property_id"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.NotNil(t, got.Data.DefaultPropertyID)
+		assert.Equal(t, house, *got.Data.DefaultPropertyID, "the response carries the field, not omitted")
+
+		require.NotNil(t, f.storedDefault(t, f.hhID))
+		assert.Equal(t, house, *f.storedDefault(t, f.hhID))
+	})
+
+	t.Run("a family_manager may set it too", func(t *testing.T) {
+		fmTok, _ := f.member(t, f.hhID, auth.RoleFamilyManager)
+		other := f.property(t, f.hhID, "Beach house")
+		rec := f.patch(f.hhID, fmTok, "", setDefaultProperty(&other))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, other, *f.storedDefault(t, f.hhID))
+	})
+
+	t.Run("null clears it and the response says so", func(t *testing.T) {
+		rec := f.patch(f.hhID, ownerTok, "", setDefaultProperty(nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Nil(t, f.storedDefault(t, f.hhID), "null is applied, not ignored")
+
+		// The field is still PRESENT (null), never omitted: a client must be
+		// able to tell "no default" from "field missing".
+		var raw map[string]map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		value, ok := raw["data"]["default_property_id"]
+		require.True(t, ok, "default_property_id is always in the response")
+		assert.JSONEq(t, `null`, string(value))
+	})
+
+	t.Run("an unsent field is unchanged", func(t *testing.T) {
+		rec := f.patch(f.hhID, ownerTok, "", setDefaultProperty(&house))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = f.patch(f.hhID, ownerTok, "", map[string]string{"name": "Renamed again"})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, house, *f.storedDefault(t, f.hhID), "a name-only PATCH leaves the default alone")
+	})
+
+	t.Run("another family's property is refused, and nothing is written", func(t *testing.T) {
+		// A second family with a house of its own: 093's composite FK is what
+		// makes pointing at it impossible, and the repo turns it into a 400
+		// instead of a 23503 surfacing as a 500.
+		var otherHH string
+		require.NoError(t, f.pool.QueryRow(context.Background(),
+			`INSERT INTO households (name) VALUES ('Other Family') RETURNING id::text`).Scan(&otherHH))
+		t.Cleanup(func() {
+			_, _ = f.pool.Exec(context.Background(), `DELETE FROM households WHERE id = $1`, otherHH)
+		})
+		theirHouse := f.property(t, otherHH, "Their house")
+
+		before := *f.storedDefault(t, f.hhID)
+		rec := f.patch(f.hhID, ownerTok, "", setDefaultProperty(&theirHouse))
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "one of this household's properties")
+		assert.Equal(t, before, *f.storedDefault(t, f.hhID), "the family's default is untouched")
+
+		// An id that names nothing answers identically, so property ids cannot
+		// be probed (the same rule as households).
+		unknown := uuid.NewString()
+		rec = f.patch(f.hhID, ownerTok, "", setDefaultProperty(&unknown))
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "one of this household's properties")
+	})
+
+	t.Run("a deleted property clears the default instead of failing", func(t *testing.T) {
+		var goneHH string
+		require.NoError(t, f.pool.QueryRow(context.Background(),
+			`INSERT INTO households (name) VALUES ('Deleting Family') RETURNING id::text`).Scan(&goneHH))
+		t.Cleanup(func() {
+			_, _ = f.pool.Exec(context.Background(), `DELETE FROM households WHERE id = $1`, goneHH)
+		})
+		tok, _ := f.member(t, goneHH, auth.RoleOwner)
+		doomed := f.property(t, goneHH, "Doomed house")
+		rec := f.patch(goneHH, tok, "", setDefaultProperty(&doomed))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		_, err := f.pool.Exec(context.Background(), `DELETE FROM properties WHERE id = $1`, doomed)
+		require.NoError(t, err)
+		assert.Nil(t, f.storedDefault(t, goneHH), "093's ON DELETE SET NULL (default_property_id) applies")
+	})
+
+	t.Run("a non-manager cannot set it", func(t *testing.T) {
+		tok, _ := f.member(t, f.hhID, auth.RoleFamilyMember)
+		before := *f.storedDefault(t, f.hhID)
+		rec := f.patch(f.hhID, tok, "", setDefaultProperty(&house))
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		assert.Equal(t, before, *f.storedDefault(t, f.hhID))
+	})
 }

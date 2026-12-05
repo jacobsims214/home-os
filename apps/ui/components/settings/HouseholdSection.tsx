@@ -1,17 +1,18 @@
 "use client";
 
 /**
- * Settings -> Household (#4560): the family's name, its time zone, and how Home
- * OS looks on this device.
+ * Settings -> Household (#4560): the family's name, its time zone, the house a
+ * new record is filed under by default, and how Home OS looks on this device.
  *
  * Who may change what:
- * - name and time zone: owners and family managers only. PATCH
- *   /api/v1/households/{id} (#4820) grants this to exactly those two roles
- *   (api/household-settings.md, decisions/2026-11-15-role-policy.md): a wrong
- *   time zone changes what every date means for every member and every agent,
- *   so it sits with the roles that already manage members. Everyone else gets
- *   THE SAME VALUES read-only, with a line naming who can change them —
- *   rendering the form disabled would suggest they are one permission away.
+ * - name, time zone and default property: owners and family managers only.
+ *   PATCH /api/v1/households/{id} (#4820, default_property_id #6057) grants
+ *   this to exactly those two roles (api/household-settings.md,
+ *   decisions/2026-11-15-role-policy.md): a wrong time zone changes what every
+ *   date means for every member and every agent, so it sits with the roles that
+ *   already manage members. Everyone else gets THE SAME VALUES read-only, with
+ *   a line naming who can change them — rendering the form disabled would
+ *   suggest they are one permission away.
  * - theme: everyone. It is a per-device choice (#4529), not family data, and it
  *   is the "colour" part of this section.
  *
@@ -22,12 +23,13 @@
  * verbatim under the field.
  */
 
-import { useEffect, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, TextInput } from "@mantine/core";
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, Select, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle, IconCheck } from "@tabler/icons-react";
 import { apiFetch, ApiError } from "@/lib/api";
+import { propertyKeys } from "@/lib/query-keys";
 import ColorSchemeControl from "@/components/ui/ColorSchemeControl";
 import { useCurrentHousehold, useNavRole } from "@/components/shared/use-nav-role";
 import { householdRoleWithArticle } from "@/lib/household-roles";
@@ -39,8 +41,36 @@ import classes from "./settings.module.css";
 
 /** The PATCH body's response: lowercase keys, RFC 3339 times (#4820). */
 interface HouseholdResponse {
-  data: { id: string; name: string; timezone: string; updated_at: string };
+  data: {
+    id: string;
+    name: string;
+    timezone: string;
+    /** Null when the family has not chosen a default house (#6057). */
+    default_property_id: string | null;
+    updated_at: string;
+  };
 }
+
+/** The properties list's entry: only the two fields this card needs. */
+interface NamedProperty {
+  id: string;
+  name: string;
+}
+
+/** The PATCH body. `default_property_id: null` clears the default. */
+interface HouseholdPatch {
+  name?: string;
+  timezone?: string;
+  default_property_id?: string | null;
+}
+
+/**
+ * The picker's "no default" option. A sentinel rather than "", because "" is
+ * falsy to Mantine's Select (it doubles as "cleared") and this value has to
+ * survive a round trip through the form: it means "the family has no default",
+ * which is a real, storable state — not "the field is empty".
+ */
+const NO_DEFAULT = "__none__";
 
 /** A rough "Central Time" style name, for the read-only row. */
 function zoneHint(timezone: string): string {
@@ -65,9 +95,26 @@ export default function HouseholdSection() {
 
   const [name, setName] = useState("");
   const [timezone, setTimezone] = useState("");
+  // NO_DEFAULT when the family has no default property; mapped to null in the
+  // request body.
+  const [defaultPropertyId, setDefaultPropertyId] = useState<string>(NO_DEFAULT);
   const [nameError, setNameError] = useState<string | null>(null);
   const [timezoneErr, setTimezoneErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+
+  // The family's houses, for the picker and for naming the current default in
+  // the read-only view. Household-scoped by the API (X-Household-ID), like
+  // every other property read.
+  const properties = useQuery({
+    queryKey: propertyKeys.list(household?.id ?? "unknown"),
+    queryFn: () => apiFetch<{ data: NamedProperty[] }>("/api/v1/properties"),
+    enabled: household != null,
+  });
+  const propertiesById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of properties.data?.data ?? []) map.set(p.id, p.name);
+    return map;
+  }, [properties.data]);
 
   // Seed the form from the household once it loads (and after a save, when the
   // query is refreshed with the API's own answer).
@@ -75,22 +122,27 @@ export default function HouseholdSection() {
     if (!household) return;
     setName(household.name);
     setTimezone(household.timezone);
+    setDefaultPropertyId(household.default_property_id ?? NO_DEFAULT);
     // Depend on the values, not the object: useCurrentHousehold returns a new
     // object each render.
-  }, [household?.id, household?.name, household?.timezone]);
+  }, [household?.id, household?.name, household?.timezone, household?.default_property_id]);
 
   const mutation = useMutation({
-    mutationFn: (body: { name?: string; timezone?: string }) =>
+    mutationFn: (body: HouseholdPatch) =>
       apiFetch<HouseholdResponse>(`/api/v1/households/${household!.id}`, {
         method: "PATCH",
         body,
       }),
     onSuccess: (res) => {
       // Trust the API's answer over the form: refresh the family list the whole
-      // app reads (header chip, sidebar card, this page).
+      // app reads (header chip, sidebar card, this page). Every date in the app
+      // is derived from household.timezone (householdToday), so invalidating
+      // this query is what makes a time zone change take effect without a
+      // reload: each page's [household?.timezone] effect recomputes "today".
       queryClient.invalidateQueries({ queryKey: ["me", "households"] });
       setName(res.data.name);
       setTimezone(res.data.timezone);
+      setDefaultPropertyId(res.data.default_property_id ?? NO_DEFAULT);
       setSaved(true);
       notifications.show({ message: "Household settings saved.", color: "green" });
     },
@@ -124,10 +176,15 @@ export default function HouseholdSection() {
     if (nextNameError || !tz.ok) return;
 
     // Only the fields that changed: the API refuses an empty body and treats an
-    // absent field as "leave it alone".
-    const body: { name?: string; timezone?: string } = {};
+    // absent field as "leave it alone". default_property_id null CLEARS the
+    // default, so it is compared as null-vs-id, not ""-vs-id.
+    const body: HouseholdPatch = {};
     if (trimmedName !== household?.name) body.name = trimmedName;
     if (tz.value !== household?.timezone) body.timezone = tz.value;
+    const nextDefault = defaultPropertyId === NO_DEFAULT ? null : defaultPropertyId;
+    if (nextDefault !== (household?.default_property_id ?? null)) {
+      body.default_property_id = nextDefault;
+    }
     if (Object.keys(body).length === 0) {
       setSaved(true);
       return;
@@ -139,13 +196,13 @@ export default function HouseholdSection() {
     <>
       <SectionHeader
         title="Household"
-        description="The family's name and time zone, and how Home OS looks on this device."
+        description="The family's name, time zone and default property, and how Home OS looks on this device."
       />
 
       {canManage ? (
         <SettingsCard
           title="Family details"
-          description="The name everyone sees, and the time zone that decides when reminders, bills and “today” roll over."
+          description="The name everyone sees, the time zone that decides when reminders, bills and “today” roll over, and the house new records go to by default."
         >
           <form onSubmit={submit} noValidate>
             <div className={classes.formRow}>
@@ -171,6 +228,23 @@ export default function HouseholdSection() {
                 error={timezoneErr}
               />
             </div>
+            <Select
+              label="Default property"
+              description="The house Home OS files a new bill, record or job under when nobody picks one."
+              value={defaultPropertyId}
+              onChange={(value) => {
+                setDefaultPropertyId(value ?? NO_DEFAULT);
+                setSaved(false);
+              }}
+              data={[
+                { value: NO_DEFAULT, label: "No default — ask each time" },
+                ...(properties.data?.data ?? []).map((p) => ({ value: p.id, label: p.name })),
+              ]}
+              allowDeselect={false}
+              searchable
+              mt="md"
+              data-settings-field="household-default-property"
+            />
             <div className={classes.formActions} style={{ marginTop: 16, alignItems: "center" }}>
               <Button type="submit" loading={mutation.isPending}>
                 Save household
@@ -199,6 +273,19 @@ export default function HouseholdSection() {
               <div className={classes.readOnlyLabel}>Time zone</div>
               <div className={classes.readOnlyValue} data-settings-readonly="household-timezone">
                 {household ? zoneHint(household.timezone) : "…"}
+              </div>
+            </div>
+            <div>
+              <div className={classes.readOnlyLabel}>Default property</div>
+              <div className={classes.readOnlyValue} data-settings-readonly="household-default-property">
+                {/* Unknown (list still loading) is not the same as "no default"
+                    — the #5300 rule. Only a loaded household with a null id
+                    may say "No default". */}
+                {household == null || (household.default_property_id != null && properties.isLoading)
+                  ? "…"
+                  : household.default_property_id == null
+                    ? "No default"
+                    : (propertiesById.get(household.default_property_id) ?? "…")}
               </div>
             </div>
           </div>

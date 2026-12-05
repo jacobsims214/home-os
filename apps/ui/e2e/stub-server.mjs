@@ -342,6 +342,10 @@ const SEED_HOUSEHOLD = {
   name: `${SEED_USER.name}'s Home`,
   role: "owner",
   timezone: "UTC",
+  // households.default_property_id (#6057): null = no default chosen. The seed
+  // family has one house (SEED.properties p1); it is not the default until
+  // someone picks it, which is the real product's initial state.
+  default_property_id: null,
   bills: SEED.bills,
 };
 
@@ -624,11 +628,84 @@ const server = createServer(async (req, res) => {
             id: h.id,
             name: h.name,
             timezone: h.timezone ?? "UTC",
+            // households.default_property_id (#6057): always present, null
+            // when the family has not chosen one (the API sends no
+            // omitempty), so a client can tell "no default" from "missing".
+            default_property_id: h.default_property_id ?? null,
             role: h.role,
             joined_at: "2026-01-01T00:00:00Z",
             is_default: i === 0,
             current: h.id === activeHousehold?.id,
           })),
+        });
+      }
+      // PATCH /api/v1/households/{id} (#6057): rename, re-zone, set the
+      // default property. Written to the session's household so a following
+      // GET /me/households (which every page reads) sees the change — the real
+      // API's PATCH persists for the same reason.
+      if (req.method === "PATCH" && /^households\/[^/]+$/.test(resource) && activeHousehold) {
+        const id = resource.slice("households/".length);
+        if (id !== activeHousehold.id) {
+          // Another family's id and an unknown one answer identically (the real
+          // handler's 404), so ids cannot be probed.
+          return send(res, 404, { error: { code: "NOT_FOUND", message: "household not found" } });
+        }
+        // The list is either this session's own seed or the shared
+        // SEED_HOUSEHOLD fallback. Copy on write, so a rename in one spec does
+        // not leak into the next (the specs run in parallel against one stub
+        // process) — the real API writes to the database, not to a shared
+        // constant.
+        const sid = claims.sid ?? "";
+        if (!sessionHouseholds.has(sid)) {
+          sessionHouseholds.set(sid, [structuredClone(activeHousehold)]);
+        }
+        const target = sessionHouseholds.get(sid).find((h) => h.id === id);
+        const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+        if (!has("name") && !has("timezone") && !has("default_property_id")) {
+          return send(res, 400, {
+            error: { code: "BAD_REQUEST", message: "name, timezone or default_property_id is required" },
+          });
+        }
+        if (has("name")) {
+          const name = typeof body.name === "string" ? body.name.trim() : "";
+          if (!name) return send(res, 400, { error: { code: "BAD_REQUEST", message: "name is required" } });
+          target.name = name;
+        }
+        if (has("timezone")) {
+          const timezone = typeof body.timezone === "string" ? body.timezone.trim() : "";
+          if (!timezone) {
+            return send(res, 400, {
+              error: { code: "BAD_REQUEST", message: "timezone must be an IANA time zone name, e.g. America/Chicago" },
+            });
+          }
+          target.timezone = timezone;
+        }
+        if (has("default_property_id")) {
+          const next = body.default_property_id;
+          if (next !== null) {
+            // Must be one of THIS household's properties, as the repo checks
+            // before the UPDATE (400, not the FK's 500).
+            const known = (SEED.properties ?? []).some((p) => p.id === next);
+            if (!known) {
+              return send(res, 400, {
+                error: {
+                  code: "BAD_REQUEST",
+                  message: "default_property_id must be one of this household's properties",
+                },
+              });
+            }
+          }
+          target.default_property_id = next;
+        }
+        return send(res, 200, {
+          data: {
+            id: target.id,
+            name: target.name,
+            timezone: target.timezone ?? "UTC",
+            default_property_id: target.default_property_id ?? null,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-02T00:00:00Z",
+          },
         });
       }
       if (resource === "households/me" && activeHousehold) {
