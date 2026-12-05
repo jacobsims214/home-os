@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import {
   MEMBER_ROLES,
   PALETTE,
+  canEditPreferences,
   canGrantRole,
   canManageMembers,
   canModifyMember,
@@ -204,4 +205,27 @@ test("the capability table grows monotonically along the role ladder", () => {
   assert.ok(count("viewer") > count("vendor"));
   assert.ok(count("viewer") > count("housesitter"));
   for (const role of MEMBER_ROLES) assert.ok(count(role) > 0, `${role} can do something`);
+});
+
+/**
+ * PREFERENCES WRITES (#6031) follow people/handler.go `canEdit`: the role must
+ * hold people write (rolesFamily) AND the caller must be a manager or the
+ * person whose record it is. A viewer, housesitter or vendor writes nothing,
+ * not even their own — matching the API, which refuses them a people record.
+ */
+test("preferences: managers edit anyone, a family member only themselves, nobody else at all", () => {
+  for (const role of MANAGERS) {
+    assert.equal(canEditPreferences(role, { isSelf: false }), true, role);
+    assert.equal(canEditPreferences(role, { isSelf: true }), true, role);
+  }
+  assert.equal(canEditPreferences("family_member", { isSelf: true }), true);
+  assert.equal(canEditPreferences("family_member", { isSelf: false }), false);
+  // Viewers, housesitters and vendors hold no people write, so no record is
+  // theirs to change — including their own.
+  for (const role of ["viewer", "housesitter", "vendor"]) {
+    assert.equal(canEditPreferences(role, { isSelf: true }), false, role);
+    assert.equal(canEditPreferences(role, { isSelf: false }), false, role);
+  }
+  assert.equal(canEditPreferences(null, { isSelf: true }), false);
+  assert.equal(canEditPreferences("instance_admin", { isSelf: true }), false, "an unknown role fails closed");
 });

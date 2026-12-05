@@ -15,7 +15,10 @@
  *    mockup puts "Peanuts — carries an EpiPen" above everything. Every entry is
  *    printed with its words and, when it carries a note, that note too.
  *  - Preferences next, grouped by kind (likes, dislikes, dietary, other) from
- *    GET /people/{id}'s embedded `preferences`.
+ *    GET /people/{id}'s embedded `preferences`. They are EDITABLE since #6031
+ *    (components/person/PersonPreferences.tsx): a like, dislike, dietary need or
+ *    other entry can be added, changed and removed in place, with the API's
+ *    four kinds, an optional category and a note.
  *  - Then the household facts: relationship, birthday, school and grade, notes.
  *  - Resources (files, notes, secrets) come with the frame, role-gated (#4564:
  *    notes on a person, a housesitter reads them and may add one).
@@ -55,10 +58,12 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { personKeys } from "@/lib/query-keys";
 import { householdToday } from "@/lib/today/agenda";
 import { useCurrentHousehold, useNavRole } from "@/components/shared/use-nav-role";
-import { canManageMembers, paletteVar } from "@/lib/members/roles";
+import { canEditPreferences, canManageMembers, paletteVar } from "@/lib/members/roles";
+import { useViewerId } from "@/lib/members/api";
 import DetailPageLayout from "@/components/layout/DetailPageLayout";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { TextInput } from "@/components/ui";
+import PersonPreferences from "@/components/person/PersonPreferences";
 import {
   allergyEntries,
   allergyNote,
@@ -68,8 +73,6 @@ import {
   isAccount,
   personEditBody,
   personSubtitle,
-  preferenceCategory,
-  preferenceGroups,
   relationLabel,
   schoolValue,
   splitAllergies,
@@ -215,8 +218,14 @@ export default function PersonDetailPage() {
   });
 
   const person = personQuery.data?.data ?? null;
+  // Who the caller is: a family member may edit their OWN preferences, and the
+  // page can only tell "mine" from the person's login. Read only when the
+  // caller's role could write to some record at all, so a viewer or sitter
+  // never asks.
+  const { data: me } = useViewerId(canEditPreferences(role, { isSelf: true }));
+  const isSelfRecord = !!me?.id && !!person?.user_id && me.id === person.user_id;
+
   const preferences = useMemo(() => person?.preferences ?? [], [person]);
-  const groups = useMemo(() => preferenceGroups(preferences), [preferences]);
   const allergies = useMemo(() => (person ? allergyEntries(person) : []), [person]);
   const born = person ? bornValue(person, today) : "";
   const schoolAndGrade = person ? schoolValue(person) : "";
@@ -375,34 +384,11 @@ export default function PersonDetailPage() {
         )}
       </div>
 
-      {groups.length > 0 && (
-        <div>
-          <h3 className="text-sm font-semibold text-ink-2">Preferences</h3>
-          <dl className="m-0 mt-1 divide-y divide-line" data-person-preferences>
-            {groups.map((group) => (
-              <Row
-                key={group.kind}
-                field={`preferences_${group.kind}`}
-                label={group.label}
-                value={
-                  <ul className="m-0 list-none p-0">
-                    {group.items.map((pref) => {
-                      const category = preferenceCategory(pref.category);
-                      return (
-                        <li key={pref.id} className="[overflow-wrap:anywhere]">
-                          {pref.value}
-                          {category && <span className="text-ink-3"> · {category}</span>}
-                          {pref.notes && <span className="block text-sm text-ink-3">{pref.notes}</span>}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                }
-              />
-            ))}
-          </dl>
-        </div>
-      )}
+      <PersonPreferences
+        personId={id}
+        preferences={preferences}
+        canEdit={canEditPreferences(role, { isSelf: isSelfRecord })}
+      />
 
       <div>
         <h3 className="text-sm font-semibold text-ink-2">Details</h3>
