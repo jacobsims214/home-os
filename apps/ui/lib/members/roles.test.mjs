@@ -205,3 +205,38 @@ test("the capability table grows monotonically along the role ladder", () => {
   assert.ok(count("viewer") > count("housesitter"));
   for (const role of MEMBER_ROLES) assert.ok(count(role) > 0, `${role} can do something`);
 });
+
+// #6051: the capability table is what the page TELLS a person about a role —
+// both in the legend under the roster and, the case that matters, in the
+// confirmation before a demotion. It must not contradict the policy it claims
+// to mirror, or a person commits to a role change on a false statement.
+test("house and maintenance are separate capabilities: a housesitter keeps the house and loses the board", () => {
+  // ResProperties/ResAssets read are rolesEveryone (roles.go:214-215; the
+  // fixture's properties.read/assets.read list all six roles).
+  for (const role of MEMBER_ROLES) {
+    assert.ok(capabilitiesOf(role).includes("See the house, rooms and assets"), `${role} sees the house`);
+  }
+
+  // ResMaintenance read is rolesFabric — readers plus vendor — which leaves a
+  // housesitter out (roles.go:221,183; the fixture's maintenance.read has no
+  // housesitter). nav-config.ts draws Maintenance from that same FABRIC set, so
+  // the API, the nav and this table agree.
+  const board = "See the maintenance jobs board";
+  for (const role of ["owner", "family_manager", "family_member", "viewer", "vendor"]) {
+    assert.ok(capabilitiesOf(role).includes(board), `${role} reads the board`);
+  }
+  assert.ok(!capabilitiesOf("housesitter").includes(board), "a housesitter does not read the board");
+
+  // The confirmation a family_member sees when being demoted to housesitter
+  // therefore names the board as lost. Before #6051 it said they kept it, while
+  // the API answered 403 and the nav hid the section.
+  const demotion = roleChangeSummary("family_member", "housesitter");
+  assert.ok(demotion.lost.includes(board), "the demotion says the board goes");
+  assert.ok(!demotion.lost.includes("See the house, rooms and assets"), "the house stays");
+
+  // And in the other direction, a sitter moved to vendor GAINS the board while
+  // keeping the house — the promotion is not overstated either.
+  const promotion = roleChangeSummary("housesitter", "vendor");
+  assert.ok(promotion.gained.includes(board));
+  assert.ok(!promotion.lost.includes("See the house, rooms and assets"));
+});

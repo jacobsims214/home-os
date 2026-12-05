@@ -56,6 +56,14 @@ const FAMILY: readonly MemberRole[] = ["owner", "family_manager", "family_member
 const READERS: readonly MemberRole[] = [...FAMILY, "viewer"];
 /** Readers plus housesitter (rolesSitter: the members list, people.read_basic). */
 const SITTERS: readonly MemberRole[] = [...READERS, "housesitter"];
+/**
+ * The fabric of the house: readers plus vendor (roles.go `rolesFabric`). It is
+ * ResMaintenance's read grant — the one household resource a vendor reads and a
+ * housesitter does NOT (components/shared/nav-config.ts FABRIC draws Maintenance
+ * from this same set). Assets, properties and rooms are wider: ResAssets and
+ * ResProperties read is rolesEveryone, so a housesitter does see those.
+ */
+const FABRIC: readonly MemberRole[] = [...READERS, "vendor"];
 
 /**
  * The palette (#4821). These eight names are the whole vocabulary: migration
@@ -248,7 +256,16 @@ const CAPABILITIES: readonly Capability[] = [
   { key: "people_basic", label: "See people's names, relationship and allergies", roles: SITTERS },
   { key: "day", label: "See the calendar, lists and meal plan", roles: SITTERS },
   { key: "lists", label: "Add and check off list items", roles: [...FAMILY, "housesitter"] },
-  { key: "house", label: "See the house, rooms and maintenance jobs", roles: MEMBER_ROLES },
+  // The house, its rooms and what is in them: ResProperties and ResAssets read
+  // are rolesEveryone, so every role keeps these (nav-config.ts draws
+  // Properties and Assets with no `roles` for the same reason).
+  { key: "house", label: "See the house, rooms and assets", roles: MEMBER_ROLES },
+  // Maintenance is NOT part of that set: ResMaintenance read is rolesFabric,
+  // which leaves a housesitter out (roles.go:221). Conflating the two told a
+  // sitter they could open the Upkeep board the API answers 403 for, and — in
+  // the role-change confirmation — told someone being demoted to housesitter
+  // that they kept a capability they were about to lose.
+  { key: "maintenance", label: "See the maintenance jobs board", roles: FABRIC },
   { key: "jobs", label: "Update maintenance jobs", roles: [...FAMILY, "vendor"] },
   { key: "activity", label: "See the family activity feed", roles: READERS },
 ];
