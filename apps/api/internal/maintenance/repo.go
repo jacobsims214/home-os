@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -249,6 +250,174 @@ func (r *Repo) ListSchedules(ctx context.Context, householdID uuid.UUID, vendorI
 		return nil, fmt.Errorf("collect schedules: %w", err)
 	}
 	return schedules, nil
+}
+
+// GetSchedule returns one schedule by id, or nil when it is not in that
+// household (a caller in another family gets the same answer as a missing
+// row, so an id cannot be walked across families).
+func (r *Repo) GetSchedule(ctx context.Context, id, householdID uuid.UUID) (*Schedule, error) {
+	schedules, err := r.pool.Query(ctx,
+		`SELECT id, household_id, property_id, asset_id, vehicle_id,
+		        name, description, rrule, estimated_cost, vendor_id,
+		        created_at, updated_at
+		 FROM maintenance_schedules
+		 WHERE id = $1 AND household_id = $2`,
+		id, householdID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get schedule: %w", err)
+	}
+	defer schedules.Close()
+
+	s, err := pgx.CollectOneRow(schedules, pgx.RowToAddrOfStructByPos[Schedule])
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("collect schedule: %w", err)
+	}
+	return s, nil
+}
+
+// UpdateSchedule applies the non-nil fields of updates to the schedule and
+// returns the stored row, or nil when no such row is in the household.
+// subj, when non-nil, rewrites all three subject columns (NULLs included), so
+// moving a schedule from a furnace to the house is a single field change.
+func (r *Repo) UpdateSchedule(ctx context.Context, id, householdID uuid.UUID, u *Schedule, subj *subject.Subject) (*Schedule, error) {
+	var sets []string
+	args := []any{id, householdID}
+	argIdx := 3
+
+	add := func(expr string, v any) {
+		sets = append(sets, fmt.Sprintf(expr, argIdx))
+		args = append(args, v)
+		argIdx++
+	}
+
+	if u.Name != "" {
+		add("name = $%d", u.Name)
+	}
+	if u.Description != nil {
+		// An empty string clears the description: the edit form sends ""
+		// when a person empties the box, and pointing is not a value.
+		var v *string
+		if *u.Description != "" {
+			v = u.Description
+		}
+		add("description = $%d", v)
+	}
+	if u.RRule != "" {
+		add("rrule = $%d", u.RRule)
+	}
+	if u.EstimatedCost != nil {
+		add("estimated_cost = $%d", *u.EstimatedCost)
+	}
+	if u.VendorID != nil {
+		add("vendor_id = $%d", *u.VendorID)
+	}
+	if subj != nil {
+		sets = append(sets, fmt.Sprintf("property_id = $%d, asset_id = $%d, vehicle_id = $%d", argIdx, argIdx+1, argIdx+2))
+		args = append(args, subj.PropertyID, subj.AssetID, subj.VehicleID)
+		argIdx += 3
+	}
+
+	if len(sets) == 0 {
+		return nil, ErrNoScheduleFields
+	}
+
+	sets = append(sets, "updated_at = NOW()")
+	query := fmt.Sprintf(
+		`UPDATE maintenance_schedules SET %s
+		 WHERE id = $1 AND household_id = $2
+		 RETURNING id, household_id, property_id, asset_id, vehicle_id,
+		           name, description, rrule, estimated_cost, vendor_id,
+		           created_at, updated_at`,
+		strings.Join(sets, ", "),
+	)
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("update schedule: %w", err)
+	}
+	defer rows.Close()
+
+	s, err := pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[Schedule])
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("collect updated schedule: %w", err)
+	}
+	return s, nil
+}
+
+// ErrNoScheduleFields is returned when an update names nothing to change.
+var ErrNoScheduleFields = errors.New("update schedule: no fields to update")
+
+// NextDueBySchedule returns, per schedule id, the earliest due date among that
+// schedule's still-open tasks (pending or in progress).
+//
+// This is the schedule's real "next due": maintenance_schedules has no
+// next_due column on purpose (migration 008), because the cadence is an rrule
+// and the dates that matter are the tasks it has already produced. A schedule
+// with nothing open (never started, or all done/skipped) is absent from the
+// map, and the UI shows "nothing scheduled" rather than inventing a date.
+func (r *Repo) NextDueBySchedule(ctx context.Context, householdID uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT schedule_id, MIN(due_date)
+		 FROM maintenance_tasks
+		 WHERE household_id = $1 AND schedule_id IS NOT NULL
+		   AND due_date IS NOT NULL AND status IN ('pending', 'in_progress')
+		 GROUP BY schedule_id`,
+		householdID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("next due by schedule: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[uuid.UUID]time.Time{}
+	for rows.Next() {
+		var id uuid.UUID
+		var due time.Time
+		if err := rows.Scan(&id, &due); err != nil {
+			return nil, fmt.Errorf("scan next due: %w", err)
+		}
+		out[id] = due
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("next due by schedule: %w", err)
+	}
+	return out, nil
+}
+
+// OpenTaskForSchedule returns the earliest-due open (pending or in progress)
+// task carrying scheduleID, or nil when the schedule has none open.
+func (r *Repo) OpenTaskForSchedule(ctx context.Context, householdID, scheduleID uuid.UUID) (*Task, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT id, household_id, schedule_id, property_id, asset_id, vehicle_id,
+		        name, description, status, due_date, completed_at, cost,
+		        vendor_id, notes, created_at, updated_at
+		 FROM maintenance_tasks
+		 WHERE household_id = $1 AND schedule_id = $2
+		   AND status IN ('pending', 'in_progress')
+		 ORDER BY due_date ASC NULLS LAST, created_at ASC
+		 LIMIT 1`,
+		householdID, scheduleID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("open task for schedule: %w", err)
+	}
+	defer rows.Close()
+
+	t, err := pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[Task])
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("collect open task for schedule: %w", err)
+	}
+	return t, nil
 }
 
 // CreateSchedule inserts a new maintenance schedule and returns the created record.
