@@ -138,8 +138,9 @@ export function useMealFeedback(mealId: string | undefined) {
  * rates for them; a family_member may only rate as their own person. The API
  * enforces that (meals.Policy), the UI only offers what the role can do.
  *
- * A PUT sends both fields, so re-rating without a comment clears the old one —
- * which is what the sheet means by "applies to your rating".
+ * PUT replaces the row (rating AND comment), so a caller that leaves the comment
+ * out clears one saved earlier. Both rate dialogs therefore resend the person's
+ * existing comment when the box was left empty.
  */
 export function useRateMeal(mealId: string) {
   const queryClient = useQueryClient();
