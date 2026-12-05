@@ -130,9 +130,9 @@ async function stubBillsApi(
     }
     return route.fulfill({ json: { data: bill ?? BILLS[0] } });
   });
-  // The payment ledger (090, GET/DELETE /bills/{id}/payments). Registered
-  // AFTER the bill route above, which Playwright matches last-registered-first,
-  // so /bills/<id>/payments is answered here rather than read as a bill id.
+  // The payment ledger (090, GET/DELETE /bills/{id}/payments). Its own route
+  // because the bill route above stops at one path segment (Playwright's `*`
+  // does not cross `/`), so /bills/<id>/payments never reaches it.
   // opts.payments is undefined → no payments recorded, which is the state every
   // bill in the fixtures is in.
   await page.route("**/bff/bills/*/payments*", async (route) => {
