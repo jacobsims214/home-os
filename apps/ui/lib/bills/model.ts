@@ -668,6 +668,35 @@ export function scheduleBody(
   return /^\d{4}-\d{2}-\d{2}$/.test(date) ? { frequency: f, due_date: date } : { frequency: f };
 }
 
+// ── the form's autopay pair (migration 075) ───────────────────
+
+/**
+ * The autopay switch and the account it draws on, as the form sends them.
+ *
+ * 075's `bills_autopay_account_check` refuses a row that has an account and
+ * does not pay itself (`autopay_account_id IS NULL OR is_autopay`), and the
+ * API's Update writes `autopay_account_id` as the whole new value every time
+ * (`Repo.Update`, $19) — so a PUT that says `is_autopay: false` and says
+ * nothing about the account leaves the stored account in place and is refused
+ * with 400 "invalid combination of fields". The account therefore goes with
+ * the switch when it is turned off, which is also what the payer means: this
+ * bill stops drawing on that account. Turning it on leaves the account alone.
+ *
+ * "Not set" (`""`) sends nothing: an edit that does not touch the switch
+ * must not change it.
+ */
+export function autopayBody(
+  isAutopay: string | boolean | null | undefined,
+  linkedAccountID: string | null | undefined,
+): { is_autopay?: boolean; autopay_account_id?: string | null } {
+  const on = isAutopay === "yes" || isAutopay === true;
+  const off = isAutopay === "no" || isAutopay === false;
+  if (!on && !off) return {};
+  const body: { is_autopay?: boolean; autopay_account_id?: string | null } = { is_autopay: on };
+  if (!on && linkedAccountID) body.autopay_account_id = null;
+  return body;
+}
+
 export type SubjectKindChoice = "none" | "property" | "asset" | "vehicle";
 
 /**

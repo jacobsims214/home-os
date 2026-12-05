@@ -23,6 +23,7 @@ import { Button, Stack, Text, Textarea } from "@mantine/core";
 import { ResponsiveModal, ResponsiveModalActions, Select, TextInput } from "@/components/ui";
 import {
   FREQUENCY_OPTIONS,
+  autopayBody,
   normaliseFrequency,
   scheduleBody,
   subjectBody,
@@ -40,6 +41,12 @@ export interface BillFormValues {
   category: string;
   notes: string;
   is_autopay: string;
+  /**
+   * The payment account this bill draws on, as stored. It is not edited here
+   * (an account is linked elsewhere); it is carried so the form knows whether
+   * turning the switch off must also unlink it — see `autopayBody`.
+   */
+  autopay_account_id: string;
   account_number: string;
   payment_url: string;
   subject_kind: SubjectKindChoice;
@@ -88,6 +95,7 @@ export function emptyBillForm(): BillFormValues {
     category: "",
     notes: "",
     is_autopay: "",
+    autopay_account_id: "",
     account_number: "",
     payment_url: "",
     subject_kind: "none",
@@ -109,6 +117,7 @@ export function billToForm(bill: Bill): BillFormValues {
     category: bill.category ?? "",
     notes: bill.notes ?? "",
     is_autopay: bill.is_autopay === true ? "yes" : bill.is_autopay === false ? "no" : "",
+    autopay_account_id: bill.payment_account?.id ?? "",
     account_number: bill.account_number ?? "",
     payment_url: bill.payment_url ?? "",
     subject_kind: kind,
@@ -132,7 +141,9 @@ export function billFormBody(v: BillFormValues): Record<string, unknown> {
   if (v.notes.trim()) body.notes = v.notes.trim();
   if (v.account_number.trim()) body.account_number = v.account_number.trim();
   if (v.payment_url.trim()) body.payment_url = v.payment_url.trim();
-  if (v.is_autopay === "yes" || v.is_autopay === "no") body.is_autopay = v.is_autopay === "yes";
+  // The switch and the account it needs, together: 075 refuses an account on a
+  // bill that does not pay itself, so switching it off unlinks the account.
+  Object.assign(body, autopayBody(v.is_autopay, v.autopay_account_id));
   return body;
 }
 

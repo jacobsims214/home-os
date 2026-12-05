@@ -26,6 +26,7 @@ import {
   attentionOf,
   attentionSplit,
   attentionTone,
+  autopayBody,
   canSeeMoney,
   canWriteMoney,
   dayMonth,
@@ -444,4 +445,30 @@ test("an account line can never carry more than four digits", () => {
   const leaky = { id: "a1", name: "Joint checking", last_four: "424212345678" };
   const line = accountLine(leaky);
   assert.equal(line.includes("424212345678"), false);
+});
+
+// ── 8. the autopay switch and its account (075) ─────────────
+test("turning autopay off unlinks the account, because 075 refuses the pair", () => {
+  // bills_autopay_account_check: autopay_account_id IS NULL OR is_autopay.
+  // The API's Update writes autopay_account_id as the whole new value, so a
+  // false switch that says nothing about the account is a 400.
+  assert.deepEqual(autopayBody("no", "pa1"), { is_autopay: false, autopay_account_id: null });
+  // Nothing linked: the switch alone is enough.
+  assert.deepEqual(autopayBody("no", ""), { is_autopay: false });
+  assert.deepEqual(autopayBody("no", null), { is_autopay: false });
+});
+
+test("turning autopay on leaves the account alone", () => {
+  // The account may already be linked (the switch was off, the row kept it) or
+  // may be the family's to add; the form never invents or clears one.
+  assert.deepEqual(autopayBody("yes", "pa1"), { is_autopay: true });
+  assert.deepEqual(autopayBody("yes", ""), { is_autopay: true });
+});
+
+test("an edit that does not touch the switch sends nothing about autopay", () => {
+  // "Not set" is the column's neutral value: saving a name change must not
+  // silently turn autopay off (or on).
+  assert.deepEqual(autopayBody("", "pa1"), {});
+  assert.deepEqual(autopayBody("", ""), {});
+  assert.deepEqual(autopayBody(undefined, "pa1"), {});
 });
