@@ -193,6 +193,8 @@ func registerProtectedRoutes(r chi.Router, d protectedDeps) {
 	r.Delete("/api/v1/properties/{id}", propertyHandler.DeleteProperty)
 	r.Get("/api/v1/properties/{id}/rooms", propertyHandler.ListRooms)
 	r.Post("/api/v1/properties/{id}/rooms", propertyHandler.CreateRoom)
+	r.Put("/api/v1/properties/{id}/rooms/{roomId}", propertyHandler.UpdateRoom)
+	r.Delete("/api/v1/properties/{id}/rooms/{roomId}", propertyHandler.DeleteRoom)
 
 	// Bill CRUD
 	billRepo := bill.NewRepo(d.pool)

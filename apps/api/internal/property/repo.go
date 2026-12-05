@@ -348,3 +348,115 @@ func (r *Repo) CreateRoom(ctx context.Context, householdID, propertyID uuid.UUID
 	}
 	return room, nil
 }
+
+// GetRoom returns one room of a property in this household, or nil when it
+// does not exist or belongs to another family. Scoped through the property,
+// the same way ListRooms is, so a room id alone never widens the caller's
+// reach.
+func (r *Repo) GetRoom(ctx context.Context, householdID, propertyID, roomID uuid.UUID) (*Room, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT id, property_id, name, floor, notes, created_at
+		 FROM rooms WHERE id = $1 AND property_id = $2 AND household_id = $3`,
+		roomID, propertyID, householdID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get room: %w", err)
+	}
+	defer rows.Close()
+
+	room, err := pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[Room])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("collect room: %w", err)
+	}
+	return room, nil
+}
+
+// CountRoomAssets counts the assets that would fall out of a room if it were
+// deleted, for the confirm prompt. found is false when the room is not in this
+// property of this household.
+func (r *Repo) CountRoomAssets(ctx context.Context, householdID, propertyID, roomID uuid.UUID) (count int, found bool, err error) {
+	err = r.pool.QueryRow(ctx,
+		`SELECT (SELECT count(*) FROM assets a
+		         WHERE a.room_id = rm.id AND a.household_id = $3)
+		 FROM rooms rm
+		 WHERE rm.id = $1 AND rm.property_id = $2 AND rm.household_id = $3`,
+		roomID, propertyID, householdID,
+	).Scan(&count)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("count room assets: %w", err)
+	}
+	return count, true, nil
+}
+
+// UpdateRoom renames a room and/or changes its floor and notes. A nil field is
+// left as it is (name is never blank: the handler rejects that first). setFloor
+// says whether the request named the floor at all, so JSON null clears it while
+// an absent floor keeps it. found is false when the room is not in this
+// property of this household.
+func (r *Repo) UpdateRoom(ctx context.Context, householdID, propertyID, roomID uuid.UUID, name *string, floor *int, setFloor bool, notes *string) (*Room, bool, error) {
+	rows, err := r.pool.Query(ctx,
+		`UPDATE rooms
+		 SET name = COALESCE(NULLIF($4, ''), name),
+		     floor = CASE WHEN $5 THEN $6 ELSE floor END,
+		     notes = COALESCE($7, notes)
+		 WHERE id = $1 AND property_id = $2 AND household_id = $3
+		 RETURNING id, property_id, name, floor, notes, created_at`,
+		roomID, propertyID, householdID, name, setFloor, floor, notes,
+	)
+	if err != nil {
+		return nil, false, fmt.Errorf("update room: %w", err)
+	}
+	defer rows.Close()
+
+	room, err := pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[Room])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("collect updated room: %w", err)
+	}
+	return room, true, nil
+}
+
+// DeleteRoom removes a room and keeps the things in it: assets.room_id is
+// ON DELETE SET NULL and assets_derive_property() only rewrites property_id
+// when room_id is not null, so each asset stays in the property and appears
+// under "Not in a room" instead of vanishing (038_domain_model_v2_add). The
+// returned count is how many assets were kept.
+func (r *Repo) DeleteRoom(ctx context.Context, householdID, propertyID, roomID uuid.UUID) (assetsKept int, found bool, err error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, false, fmt.Errorf("delete room: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	err = tx.QueryRow(ctx,
+		`SELECT count(*) FROM assets WHERE room_id = $1 AND household_id = $2`,
+		roomID, householdID,
+	).Scan(&assetsKept)
+	if err != nil {
+		return 0, false, fmt.Errorf("delete room: count assets: %w", err)
+	}
+
+	tag, err := tx.Exec(ctx,
+		`DELETE FROM rooms WHERE id = $1 AND property_id = $2 AND household_id = $3`,
+		roomID, propertyID, householdID,
+	)
+	if err != nil {
+		return 0, false, fmt.Errorf("delete room: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return 0, false, nil
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, fmt.Errorf("delete room: commit: %w", err)
+	}
+	return assetsKept, true, nil
+}
