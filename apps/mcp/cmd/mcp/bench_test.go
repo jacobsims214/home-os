@@ -154,7 +154,8 @@ func benchCases(f benchFixtures, today time.Time) []benchCase {
 		{"kb_search", static(map[string]any{"query": "what do we do if the dog is sick at night"})},
 		{"kb_write", func(i int) map[string]any {
 			return map[string]any{"path": kbDocPath, "title": "Vet: after hours",
-				"body": fmt.Sprintf("Call the emergency vet.\n\nRevision %d.", i), "tags": []string{"pets", "bench"}}
+				"body": fmt.Sprintf("When the dog is sick at night, call the emergency vet.\n\nRevision %d.", i),
+				"tags": []string{"pets", "bench"}}
 		}},
 		{"list_add_items", func(i int) map[string]any {
 			return map[string]any{"list_id": "grocery", "items": []any{map[string]any{"text": fmt.Sprintf("Bench item %d", i)}, "milk"}}
