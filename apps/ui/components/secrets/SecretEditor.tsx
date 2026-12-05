@@ -47,6 +47,14 @@ import { useSecretsStore } from "@/stores/secrets";
 import { secretKeys } from "@/lib/query-keys";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import { canManageAgentSharing } from "@/components/secrets/agent-sharing";
+import {
+  ROTATE_DEFAULT_LENGTH,
+  applyRotation,
+  canRotate,
+  generatePassword,
+  rotationWarning,
+  strengthOf,
+} from "@/components/secrets/rotate";
 import Modal from "@/components/ui/Modal";
 import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
@@ -205,6 +213,104 @@ function fieldsFromPayload(
   }
 }
 
+// ─── Rotate ──────────────────────────────────────────
+
+/**
+ * RotateRow is the "rotate" affordance for a credential's value: it says what
+ * the current value scores, offers a one-click replacement, and asks once
+ * before destroying the old value.
+ *
+ * Rendered only while EDITING an existing login or API key (see canRotate) —
+ * rotating a value that has never been saved is just typing, and a note or a
+ * card has no value this app can regenerate. The generate/confirm/pool
+ * decisions all live in components/secrets/rotate.ts so they are testable
+ * without a DOM; this component is presentational.
+ */
+function RotateRow({
+  current,
+  pending,
+  onAsk,
+  onConfirm,
+  onCancel,
+  warning,
+}: {
+  current: string;
+  pending: boolean;
+  onAsk: () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  warning: string;
+}) {
+  const strength = strengthOf(current);
+  /**
+   * Coarse, honest read-out. Colour alone never carries the meaning — the label
+   * is always in text (design/accessibility-and-responsive).
+   */
+  const tone =
+    strength.score >= 3
+      ? "text-ink"
+      : strength.score === 2
+        ? "text-warn-ink"
+        : "text-danger";
+
+  return (
+    <div className="-mt-1 rounded-token-md border border-line bg-surface-2 px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[13px] leading-snug text-ink-2">
+          Strength:{" "}
+          <span className={`font-semibold ${tone}`}>{strength.label}</span>
+          {current ? ` · ${current.length} characters` : null}
+        </p>
+        {!pending && (
+          <button
+            type="button"
+            onClick={onAsk}
+            className="inline-flex items-center gap-1.5 rounded-token-md border border-line bg-surface px-2.5 py-1 text-[13px] font-medium text-ink hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            <svg
+              className="h-3.5 w-3.5"
+              fill="none"
+              viewBox="0 0 24 24"
+              strokeWidth={1.75}
+              stroke="currentColor"
+              aria-hidden="true"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M16.024 9.75A4.5 4.5 0 0 0 7.5 10.5m8.524-.75H18a.75.75 0 0 0 .75-.75V6.75M7.976 14.25A4.5 4.5 0 0 0 16.5 13.5m-8.524.75H6a.75.75 0 0 1-.75-.75V17.25"
+              />
+            </svg>
+            Rotate
+          </button>
+        )}
+      </div>
+
+      {pending && (
+        <div className="mt-2" role="alert">
+          <p className="text-[13px] leading-snug text-ink">{warning}</p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={onConfirm}
+              className="rounded-token-md bg-accent-fill px-3 py-1.5 text-[13px] font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              Replace the value
+            </button>
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-token-md border border-line bg-surface px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-surface-2"
+            >
+              Keep the current value
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Component ────────────────────────────────────────────────
 
 export default function SecretEditor({
@@ -229,6 +335,26 @@ export default function SecretEditor({
   const [fields, setFields] = useState<SecretFormFields>(emptyFields);
   /** Form-level validation error message (rendered inline). */
   const [formError, setFormError] = useState<string | null>(null);
+  /**
+   * Rotate is destructive and irreversible (Home OS keeps no value history),
+   * so it is a two-step action: the button asks, the confirm click replaces the
+   * value. `null` = no rotation pending.
+   */
+  const [pendingRotation, setPendingRotation] = useState<string | null>(null);
+
+  /**
+   * Replace the type's value field with a fresh random value. Only reachable
+   * while editing (a rotation of an unsaved value is just typing), and only for
+   * types whose value can actually be regenerated.
+   */
+  function applyRotate() {
+    const next = generatePassword(ROTATE_DEFAULT_LENGTH);
+    setFields((prev) => applyRotation(secretType, prev, next));
+    setPendingRotation(null);
+    // A rotation replaces a value the person may have been about to reuse, so
+    // clear any stale submit error rather than leave it pointing at old input.
+    setFormError(null);
+  }
 
   // ── Edit-mode fetch + decrypt ──────────────────────────────
   // When editSecretId is provided and the modal opens, fetch the existing
@@ -298,6 +424,7 @@ export default function SecretEditor({
       setSecretType("login");
       setFields(emptyFields());
       setFormError(null);
+      setPendingRotation(null);
       setLoadedId(null);
     }
   }, [open]);
@@ -528,6 +655,16 @@ export default function SecretEditor({
                 onChange={(e) => setField("password", e.target.value)}
                 autoComplete="new-password"
               />
+              {isEditMode && canRotate(secretType) && (
+                <RotateRow
+                  current={fields.password}
+                  pending={pendingRotation === "password"}
+                  onAsk={() => setPendingRotation("password")}
+                  onConfirm={applyRotate}
+                  onCancel={() => setPendingRotation(null)}
+                  warning={rotationWarning(secretType, fields.name, sharedWithAgents)}
+                />
+              )}
               <Input
                 label="URL"
                 type="text"
@@ -573,6 +710,16 @@ export default function SecretEditor({
                 onChange={(e) => setField("key_value", e.target.value)}
                 autoComplete="off"
               />
+              {isEditMode && canRotate(secretType) && (
+                <RotateRow
+                  current={fields.key_value}
+                  pending={pendingRotation === "key_value"}
+                  onAsk={() => setPendingRotation("key_value")}
+                  onConfirm={applyRotate}
+                  onCancel={() => setPendingRotation(null)}
+                  warning={rotationWarning(secretType, fields.name, sharedWithAgents)}
+                />
+              )}
               <Input
                 label="URL"
                 type="text"
