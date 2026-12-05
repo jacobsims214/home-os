@@ -161,7 +161,8 @@ export function petEditBody(values: Record<string, string>, vetVendorId: string 
     name: (values.name ?? "").trim(),
     species: blankToNull(values.species),
     breed: blankToNull(values.breed),
-    // *time.Time in the API: a date-only string parses, "" does not.
+    // A DATE on the wire (#6028): YYYY-MM-DD, or null to clear it. The API
+    // parses exactly this shape, so the day the person picked is the day saved.
     date_of_birth: dob || null,
     notes: (values.notes ?? "").trim() || null,
     vet_vendor_id: vetVendorId || null,

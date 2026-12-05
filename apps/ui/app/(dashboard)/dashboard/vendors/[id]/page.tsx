@@ -26,10 +26,10 @@
  */
 
 import { useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Skeleton } from "@mantine/core";
+import { Button, Skeleton, TagsInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconAlertTriangle,
@@ -47,6 +47,7 @@ import { useLinkVendorSecret } from "@/lib/payment-accounts/api";
 import LinkedLogin from "@/components/payment-accounts/LinkedLogin";
 import { billKeys, petKeys, vendorKeys } from "@/lib/query-keys";
 import { TextInput } from "@/components/ui";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import DetailPageLayout from "@/components/layout/DetailPageLayout";
 import {
   contactInitial,
@@ -63,7 +64,12 @@ import {
   websiteHref,
   type ContactFormValues,
 } from "@/components/contact/contact-form";
-import { tradeLabel, TRADE_SUGGESTIONS } from "@/components/contact/trade-vocabulary";
+import {
+  MAX_TRADES,
+  normalizeTrade,
+  tradeLabel,
+  TRADE_SUGGESTIONS,
+} from "@/components/contact/trade-vocabulary";
 
 const STROKE = 1.75;
 
@@ -134,9 +140,14 @@ function ActionLink({
 export default function ContactDetailPage() {
   const params = useParams<{ id: string }>();
   const vendorId = params.id;
+  const router = useRouter();
   const queryClient = useQueryClient();
 
   const [isEditing, setIsEditing] = useState(false);
+  // Delete is behind a confirm, because a contact carries the bills and pets
+  // that reference it: the API leaves those rows' vendor_id alone, so this is
+  // not undoable from the page (KB apis/vendors.md).
+  const [showDelete, setShowDelete] = useState(false);
   const [values, setValues] = useState<ContactFormValues>(contactToFormValues({}));
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -195,6 +206,22 @@ export default function ContactDetailPage() {
     onError: (err: Error) => setFormError(err.message || "Couldn't save. Try again."),
   });
 
+  // DELETE /api/v1/vendors/{id} -> 204 (KB apis/vendors.md). The bills and
+  // pets that referenced this row keep their vendor_id, so they simply stop
+  // linking here; nothing on this page can undo that, hence the confirm.
+  const remove = useMutation({
+    mutationFn: () => apiFetch<void>(`/api/v1/vendors/${vendorId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: vendorKeys.all });
+      notifications.show({ message: "Contact deleted", color: "teal" });
+      router.push("/dashboard/vendors");
+    },
+    onError: (err: Error) => {
+      setShowDelete(false);
+      notifications.show({ title: "Couldn't delete the contact", message: err.message, color: "red" });
+    },
+  });
+
   const contact = contactQuery.data?.data;
 
   const startEditing = () => {
@@ -207,6 +234,32 @@ export default function ContactDetailPage() {
   const set = (field: keyof ContactFormValues) => (e: React.ChangeEvent<HTMLInputElement>) => {
     const v = e.currentTarget.value;
     setValues((prev) => ({ ...prev, [field]: v }));
+  };
+
+  /**
+   * Trades are edited as a multi-value chip input (the app's TagsInput idiom),
+   * but `ContactFormValues.trades` and the vocabulary's normalisation are
+   * comma-separated. Keep that single contract — `buildContactUpdate` and its
+   * tests depend on it — and convert at the field only, normalising as the
+   * server will so a typed "Plumbing" becomes the stored "plumber" chip.
+   */
+  const tradeChips = values.trades
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .map(tradeLabel);
+  const setTradeChips = (next: string[]) => {
+    // A chip shows a label ("Pest control") but `values.trades` holds the
+    // stored comma-separated form the API and buildContactUpdate speak. Going
+    // through `normalizeTrade` is what makes those the same word: it maps a
+    // label back to snake_case and applies the synonym map, exactly as the
+    // server will, so the chip a person sees is the value the filter matches.
+    const deduped: string[] = [];
+    for (const chip of next) {
+      const stored = normalizeTrade(chip);
+      if (stored !== "" && !deduped.includes(stored)) deduped.push(stored);
+    }
+    setValues((prev) => ({ ...prev, trades: deduped.join(", ") }));
   };
 
   // ── Loading / error ────────────────────────────────────────
@@ -292,20 +345,29 @@ export default function ContactDetailPage() {
             value={values.name}
             onChange={set("name")}
           />
-          <TextInput
+          {/*
+            Trades as chips, not a comma-separated box: `vendors.trades` is a
+            TEXT[] and people add/remove one trade at a time. The datalist
+            offered the canonical forms before; TagsInput keeps that with a
+            real value list. Suggestions are LABELS ("Pest control"), because
+            TagsInput's data is a string list, and `normalizeTrade` maps a
+            picked label back to the stored snake_case form as it is accepted —
+            the same function the API uses, so the chip a person sees is the
+            value the filter matches.
+          */}
+          <TagsInput
             label="Trades"
-            description="Comma separated, saved in the app's own words."
-            list="contact-trade-suggestions"
-            value={values.trades}
-            onChange={set("trades")}
+            description="Press Enter to add. Plumbing is saved as plumber."
+            placeholder={tradeChips.length === 0 ? "plumber" : undefined}
+            data={TRADE_SUGGESTIONS.map(tradeLabel)}
+            value={tradeChips}
+            onChange={setTradeChips}
+            acceptValueOnBlur
+            clearable
+            maxTags={MAX_TRADES}
+            splitChars={[","]}
+            data-contact-edit-trades
           />
-          <datalist id="contact-trade-suggestions">
-            {TRADE_SUGGESTIONS.map((t) => (
-              <option key={t} value={t}>
-                {tradeLabel(t)}
-              </option>
-            ))}
-          </datalist>
           <TextInput label="Specialty" value={values.specialty} onChange={set("specialty")} />
           <TextInput label="Phone" type="tel" inputMode="tel" value={values.phone} onChange={set("phone")} />
           <TextInput label="Email" type="email" inputMode="email" value={values.email} onChange={set("email")} />
@@ -337,7 +399,13 @@ export default function ContactDetailPage() {
   // ── Read mode ──────────────────────────────────────────────
 
   return (
-    <DetailPageLayout entityType="vendor" entityId={vendorId} title={contact.name} onEdit={startEditing}>
+    <DetailPageLayout
+      entityType="vendor"
+      entityId={vendorId}
+      title={contact.name}
+      onEdit={startEditing}
+      onDelete={() => setShowDelete(true)}
+    >
       <div data-contact-detail className="min-w-0">
         {/* The contact's head: avatar, name, and the trades line. */}
         <div className="mb-4 flex items-center gap-3.5">
@@ -563,6 +631,16 @@ export default function ContactDetailPage() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={showDelete}
+        onClose={() => setShowDelete(false)}
+        onConfirm={() => remove.mutate()}
+        title={`Delete ${contact.name}?`}
+        message={"The contact and its trades, phone and address go away. Any bills or pets that pointed here keep their own record; they just stop linking to this contact."}
+        confirmLabel="Delete contact"
+        loading={remove.isPending}
+      />
     </DetailPageLayout>
   );
 }

@@ -30,6 +30,7 @@ import {
   type Bill,
   type SubjectKindChoice,
 } from "@/lib/bills/model";
+import { accountLabel, usePaymentAccounts } from "@/lib/payment-accounts/api";
 
 export interface BillFormValues {
   name: string;
@@ -44,6 +45,12 @@ export interface BillFormValues {
   payment_url: string;
   subject_kind: SubjectKindChoice;
   subject_id: string;
+  /**
+   * The payment_accounts id this bill is paid from (#5497/#5506), or "" for
+   * none. Stored as bills.autopay_account_id, which the database only allows on
+   * a bill that pays itself (bills_autopay_account_check).
+   */
+  autopay_account_id: string;
 }
 
 const CATEGORIES = [
@@ -92,6 +99,7 @@ export function emptyBillForm(): BillFormValues {
     payment_url: "",
     subject_kind: "none",
     subject_id: "",
+    autopay_account_id: "",
   };
 }
 
@@ -113,6 +121,13 @@ export function billToForm(bill: Bill): BillFormValues {
     payment_url: bill.payment_url ?? "",
     subject_kind: kind,
     subject_id: id ?? "",
+    // The account the bill is already paid from, so reopening the sheet keeps
+    // it rather than silently clearing it. An ABSENT payment_account means
+    // "unlinked" here and not "hidden": the API omits the field for a role
+    // without money, and every role that can open this form is a money reader
+    // (canWriteMoney ⊂ canSeeMoney), so the field is only ever absent because
+    // there is no account. See PaymentAccountRef in lib/bills/model.ts.
+    autopay_account_id: bill.payment_account?.id ?? "",
   };
 }
 
@@ -133,7 +148,27 @@ export function billFormBody(v: BillFormValues): Record<string, unknown> {
   if (v.account_number.trim()) body.account_number = v.account_number.trim();
   if (v.payment_url.trim()) body.payment_url = v.payment_url.trim();
   if (v.is_autopay === "yes" || v.is_autopay === "no") body.is_autopay = v.is_autopay === "yes";
+  // THE ACCOUNT GOES ONLY ON A BILL THAT PAYS ITSELF. bills_autopay_account_check
+  // refuses the pair, so a manual bill sends null (which clears it) rather than
+  // an id the database would reject with a 400 the person cannot act on. An
+  // empty pick on an autopay bill is a real state — `needs_setup` — so it also
+  // sends null instead of being omitted, which would silently keep the old one.
+  if (autopayOn(v)) {
+    if (v.autopay_account_id) body.autopay_account_id = v.autopay_account_id;
+    else body.autopay_account_id = null;
+  } else if (v.is_autopay === "no") {
+    body.autopay_account_id = null;
+  }
   return body;
+}
+
+/**
+ * autopayOn reads the form's tri-state switch as the boolean the account rule
+ * needs. "" (not set) is NOT on: an unanswered bill cannot name an account
+ * either, for the same database reason.
+ */
+export function autopayOn(v: BillFormValues): boolean {
+  return v.is_autopay === "yes";
 }
 
 /** Field-level validation, in the form's own words. */
@@ -192,6 +227,11 @@ export default function BillForm({
   }, [opened, initial.name, initial.due_day, initial.due_date, initial.subject_id]);
 
   const monthly = normaliseFrequency(values.frequency) === "monthly";
+  // The family's accounts, for the "Paid from" picker. Enabling the query only
+  // when the picker is drawn keeps a manual bill from asking the API for a list
+  // it has no field for.
+  const accountsQuery = usePaymentAccounts(autopayOn(values));
+  const accounts = accountsQuery.data ?? [];
   const subjectOptions = useMemo(() => {
     if (values.subject_kind === "property") return subjects.properties;
     if (values.subject_kind === "asset") return subjects.assets;
@@ -310,6 +350,32 @@ export default function BillForm({
               clearable
             />
           </div>
+
+          {/*
+            THE ACCOUNT A BILL IS PAID FROM (#5497/#5506). This is the write
+            that makes the bill detail's "From Joint checking · 4821" true, and
+            the only place a bill can name an account. It is drawn only for a
+            bill that pays itself: autopay_account_id is the AUTOPAY account,
+            and bills_autopay_account_check refuses it on a manual bill — so a
+            picker on a manual bill would only produce a 400.
+
+            The list is the family's own accounts, with the SAME masked label
+            the Money page and the bill detail use (accountLabel), so one
+            account never reads two ways. No number beyond the last four is
+            ever in this list: payment_accounts has no column for one (075).
+          */}
+          {autopayOn(values) && (
+            <Select
+              label="Paid from"
+              description="The account this bill pays itself from. Only its last four digits are stored."
+              value={values.autopay_account_id}
+              onChange={(v) => set("autopay_account_id", v ?? "")}
+              data={accounts.map((a) => ({ value: a.id, label: accountLabel(a) }))}
+              searchable
+              clearable
+              placeholder={accounts.length ? "Choose an account" : "Add an account on the Money page first"}
+            />
+          )}
 
           <TextInput
             label="Account number"

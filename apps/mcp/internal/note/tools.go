@@ -416,6 +416,15 @@ func NewNoteFindTool(pool *pgxpool.Pool) (string, mcp.Tool, func(ctx context.Con
 	return "note_find", tool, handler
 }
 
+// createDescription is note_create's tools/list description. A note is free
+// text — a fact, a quote, a record — and the tool is not for anything with
+// items to tick off: #5997 had an agent answer "make me a list I can hand
+// Jacob" with note_create, because that direction of the pair was the only
+// one stated (this one pointed at list_create, list_create never pointed
+// back). The pair now says so both ways, in one clause each. At most 200
+// characters, the catalog's description limit.
+const createDescription = `Save a free-text note for the family: a fact, a quote, a record, optionally about a person, house or car. For a checklist with items to tick off use list_create.`
+
 // maxNoteTitleRunes is the notes.title column limit (VARCHAR(500)).
 const maxNoteTitleRunes = 500
 
@@ -456,7 +465,7 @@ func looksLikeChecklist(body string) bool {
 // returned with duplicate:true instead of a second row.
 func NewNoteCreateTool(pool *pgxpool.Pool) (string, mcp.Tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error)) {
 	tool := mcp.NewTool("note_create",
-		mcp.WithDescription("Save a note for the family, optionally about a person, house, car, etc. For checklists (grocery, chores, packing) use list_create instead."),
+		mcp.WithDescription(createDescription),
 		mcp.WithString("title",
 			mcp.Description("Short title, max 500 characters, e.g. Wi-Fi password"),
 			mcp.Required(),

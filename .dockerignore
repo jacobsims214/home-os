@@ -18,6 +18,7 @@
 !packages/billcal/
 !packages/billdue/
 !packages/notify/
+!packages/searchindex/
 !apps/api/
 !apps/worker/
 !apps/calendar/

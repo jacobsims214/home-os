@@ -103,6 +103,12 @@ export const loanKeys = {
 	detail: (id: string) => [...loanKeys.details(), id] as const,
 };
 
+/** The family's budget categories, read by the loans forms' category picker. */
+export const budgetKeys = {
+	all: ["budget"] as const,
+	categories: () => [...budgetKeys.all, "categories"] as const,
+};
+
 export const fileKeys = {
   all: ["files"] as const,
   lists: () => [...fileKeys.all, "list"] as const,

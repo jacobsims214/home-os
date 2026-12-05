@@ -326,6 +326,69 @@ test("a name that is only spaces is refused before the request", async ({
   expect(patches).toEqual([]);
 });
 
+// ── 3b. The family's name, zone and default property all change (#6057) ──────
+
+/** The three fields the Household card owns, changed in one save. */
+test("the family's name, time zone and default property each save from one form", async ({
+  loggedInPage: page,
+  stubSid,
+  request,
+}) => {
+  // America/Chicago, as seedFamily sets it, so the zone this test picks is a
+  // real change rather than the value already stored.
+  await seedFamily(request, stubSid!, "owner");
+
+  await page.goto("/dashboard/settings/household");
+
+  // The default property starts unset: the family has a house (the stub's
+  // p1), but nobody has chosen it yet. "No default" is a real state, not the
+  // "we don't know yet" the read-only row must not confuse it with (#5300).
+  const defaultProperty = page.getByRole("combobox", { name: "Default property" });
+  await expect(defaultProperty).toHaveValue("No default — ask each time");
+
+  // 1. Name and default property together: the PATCH carries both, and only
+  //    what changed (the time zone was not touched).
+  await page.getByLabel("Family name").fill("Sims household");
+  await defaultProperty.click();
+  await page.getByRole("option", { name: "Main house on Longwood Avenue" }).click();
+
+  const firstPatch = page.waitForRequest(
+    (r) => r.method() === "PATCH" && r.url().includes(`/households/${SIMS}`),
+  );
+  await page.getByRole("button", { name: "Save household" }).click();
+  expect((await firstPatch).postDataJSON()).toEqual({
+    name: "Sims household",
+    default_property_id: "p1",
+  });
+  await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
+
+  // 2. The time zone alone, after a reload: the form is re-seeded from the
+  //    family list, so the name and default property the API stored are what
+  //    the person sees — proof the save persisted, not just the form's copy.
+  await page.reload();
+  await expect(page.getByLabel("Family name")).toHaveValue("Sims household");
+  await expect(page.getByRole("combobox", { name: "Default property" })).toHaveValue(
+    "Main house on Longwood Avenue",
+  );
+
+  await page.getByRole("textbox", { name: "Time zone" }).fill("America/New_York");
+  const secondPatch = page.waitForRequest(
+    (r) => r.method() === "PATCH" && r.url().includes(`/households/${SIMS}`),
+  );
+  await page.getByRole("button", { name: "Save household" }).click();
+  expect((await secondPatch).postDataJSON()).toEqual({ timezone: "America/New_York" });
+
+  // 3. Clearing the default is a save too: null is meaningful in the API (it
+  //    clears the column), so the form must send it rather than skipping it.
+  await page.getByRole("combobox", { name: "Default property" }).click();
+  await page.getByRole("option", { name: "No default — ask each time" }).click();
+  const thirdPatch = page.waitForRequest(
+    (r) => r.method() === "PATCH" && r.url().includes(`/households/${SIMS}`),
+  );
+  await page.getByRole("button", { name: "Save household" }).click();
+  expect((await thirdPatch).postDataJSON()).toEqual({ default_property_id: null });
+});
+
 // ── 4. Account: the password change only claims success on a 200 ─────────────
 
 test("a wrong current password keeps the person on the page and claims nothing", async ({

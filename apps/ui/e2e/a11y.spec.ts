@@ -48,6 +48,9 @@ const MIN_TARGET = 44;
 const DASHBOARD_ROUTES: readonly string[] = [
   "/dashboard",
   "/dashboard/activity",
+  // #5723: the notifications page is a real route now (it was a 404 while
+  // notification_find served the queue it renders), so the sweep covers it.
+  "/dashboard/notifications",
   "/dashboard/calendar",
   "/dashboard/meals",
   "/dashboard/meals/grocery",

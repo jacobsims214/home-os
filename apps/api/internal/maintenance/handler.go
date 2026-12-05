@@ -15,6 +15,7 @@ import (
 	"home-os/api/internal/calendar"
 	"home-os/api/internal/middleware"
 	"home-os/api/internal/search"
+	"home-os/api/internal/searchqueue"
 	"home-os/api/internal/subject"
 	"home-os/api/pkg/apierr"
 )
@@ -53,44 +54,17 @@ func (h *Handler) WithSearchClient(sc *search.Client) *Handler {
 }
 
 func (h *Handler) indexTask(ctx context.Context, t *Task) {
+	// Delegates to the one document builder (#5314). searchqueue.Document
+	// reads the row and produces the same document the index queue's drain
+	// writes, so a write made here and the same write made through an MCP tool
+	// cannot index differently — and there is no second copy of the document
+	// rules to drift. A failure is only logged: the trigger already queued the
+	// row, so the drain retries it.
 	if h.search == nil {
 		return
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			slog.Warn("maintenance: panic during search indexing", "panic", r)
-		}
-	}()
-	body := ""
-	if t.Description != nil {
-		body = *t.Description
-	}
-	if t.Status != "" {
-		body += " " + string(t.Status)
-	}
-	if t.Cost != nil {
-		body += " " + *t.Cost
-	}
-	doc := search.SearchDocument{
-		ID: "maintenance-task-" + t.ID.String(), HouseholdID: t.HouseholdID.String(),
-		EntityType: "maintenance_task", EntityID: t.ID.String(),
-		Title: t.Name, Body: body,
-		CreatedAt: t.CreatedAt.Unix(), UpdatedAt: t.UpdatedAt.Unix(),
-	}
-	if t.PropertyID != nil {
-		pid := t.PropertyID.String()
-		doc.PropertyID = &pid
-	}
-	if t.AssetID != nil {
-		aid := t.AssetID.String()
-		doc.Tags = append(doc.Tags, "asset:"+aid)
-	}
-	if t.VehicleID != nil {
-		vid := t.VehicleID.String()
-		doc.Tags = append(doc.Tags, "vehicle:"+vid)
-	}
-	if err := h.search.IndexDocument(context.Background(), doc); err != nil {
-		slog.Warn("maintenance: failed to index task", "id", t.ID, "error", err)
+	if err := searchqueue.IndexNow(ctx, h.repo.pool, h.search, "maintenance_task", t.ID.String()); err != nil {
+		slog.Warn("maintenance: indexed later by the queue", "id", t.ID, "error", err)
 	}
 }
 
@@ -109,44 +83,17 @@ func (h *Handler) deleteTaskIndex(ctx context.Context, id string) {
 }
 
 func (h *Handler) indexSchedule(ctx context.Context, s *Schedule) {
+	// Delegates to the one document builder (#5314). searchqueue.Document
+	// reads the row and produces the same document the index queue's drain
+	// writes, so a write made here and the same write made through an MCP tool
+	// cannot index differently — and there is no second copy of the document
+	// rules to drift. A failure is only logged: the trigger already queued the
+	// row, so the drain retries it.
 	if h.search == nil {
 		return
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			slog.Warn("maintenance: panic during search indexing", "panic", r)
-		}
-	}()
-	body := ""
-	if s.Description != nil {
-		body = *s.Description
-	}
-	if s.EstimatedCost != nil {
-		body += " " + *s.EstimatedCost
-	}
-	if s.RRule != "" {
-		body += " " + s.RRule
-	}
-	doc := search.SearchDocument{
-		ID: "maintenance-schedule-" + s.ID.String(), HouseholdID: s.HouseholdID.String(),
-		EntityType: "maintenance_schedule", EntityID: s.ID.String(),
-		Title: s.Name, Body: body,
-		CreatedAt: s.CreatedAt.Unix(), UpdatedAt: s.UpdatedAt.Unix(),
-	}
-	if s.PropertyID != nil {
-		pid := s.PropertyID.String()
-		doc.PropertyID = &pid
-	}
-	if s.AssetID != nil {
-		aid := s.AssetID.String()
-		doc.Tags = append(doc.Tags, "asset:"+aid)
-	}
-	if s.VehicleID != nil {
-		vid := s.VehicleID.String()
-		doc.Tags = append(doc.Tags, "vehicle:"+vid)
-	}
-	if err := h.search.IndexDocument(context.Background(), doc); err != nil {
-		slog.Warn("maintenance: failed to index schedule", "id", s.ID, "error", err)
+	if err := searchqueue.IndexNow(ctx, h.repo.pool, h.search, "maintenance_schedule", s.ID.String()); err != nil {
+		slog.Warn("maintenance: indexed later by the queue", "id", s.ID, "error", err)
 	}
 }
 
@@ -240,8 +187,34 @@ type scheduleResponse struct {
 	RRule         string  `json:"rrule"`
 	EstimatedCost *string `json:"estimated_cost,omitempty"`
 	VendorID      *string `json:"vendor_id,omitempty"`
-	CreatedAt     string  `json:"created_at"`
-	UpdatedAt     string  `json:"updated_at"`
+	// NextDue is the earliest due date among this schedule's open tasks
+	// (YYYY-MM-DD), derived at read time: maintenance_schedules stores no
+	// next-due column. Absent when nothing is open.
+	NextDue   *string `json:"next_due,omitempty"`
+	CreatedAt string  `json:"created_at"`
+	UpdatedAt string  `json:"updated_at"`
+}
+
+// updateScheduleRequest is a PATCH body: every field is optional, and only the
+// ones present are written. rrule is the cadence ("FREQ=MONTHLY;INTERVAL=6"),
+// subject.Fields move the schedule to another property, asset or vehicle, and
+// due_date writes the next-due date a person sets on the schedule's open task.
+type updateScheduleRequest struct {
+	Name          *string `json:"name,omitempty"`
+	Description   *string `json:"description,omitempty"`
+	RRule         *string `json:"rrule,omitempty"`
+	EstimatedCost *string `json:"estimated_cost,omitempty"`
+	// DueDate sets next_due on the schedule's earliest open task (creating
+	// that task when the schedule has none open yet). A schedule's date
+	// lives on a task, so this is how "next due" is edited.
+	DueDate *string `json:"due_date,omitempty"`
+	// ClearSubject says "about nothing in particular, the family's". It
+	// exists because subject.Fields is made of pointers with omitempty: an
+	// absent field and an explicit null decode the same, so without this a
+	// schedule could be moved between a furnace and the van but never back to
+	// "the house's, not a thing".
+	ClearSubject bool `json:"clear_subject,omitempty"`
+	subject.Fields
 }
 
 // --- helpers ---
@@ -347,6 +320,18 @@ func toScheduleResponse(s *Schedule) scheduleResponse {
 	if s.VendorID != nil {
 		v := s.VendorID.String()
 		resp.VendorID = &v
+	}
+	return resp
+}
+
+// withNextDue sets next_due from the per-schedule map the list and patch
+// handlers read once per request (see Repo.NextDueBySchedule).
+func withNextDue(resp scheduleResponse, next map[uuid.UUID]time.Time) scheduleResponse {
+	if id, err := uuid.Parse(resp.ID); err == nil {
+		if due, ok := next[id]; ok {
+			v := due.Format("2006-01-02")
+			resp.NextDue = &v
+		}
 	}
 	return resp
 }
@@ -762,8 +747,13 @@ func (h *Handler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := make([]scheduleResponse, 0, len(schedules))
+	next, err := h.repo.NextDueBySchedule(r.Context(), householdID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
 	for _, s := range schedules {
-		resp = append(resp, toScheduleResponse(s))
+		resp = append(resp, withNextDue(toScheduleResponse(s), next))
 	}
 
 	apierr.JSON(w, http.StatusOK, map[string]any{"data": resp})
@@ -832,4 +822,294 @@ func (h *Handler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 	h.indexSchedule(r.Context(), created)
 
 	apierr.JSON(w, http.StatusCreated, map[string]any{"data": toScheduleResponse(created)})
+}
+
+// UpdateSchedule edits a recurring schedule: its cadence (rrule), the asset it
+// is about (property/asset/vehicle), its name and description, and — through
+// due_date — the next date a task from it is due.
+//
+// WHY due_date WRITES A TASK
+// maintenance_schedules stores an rrule and no date (migration 008): the dates
+// a family sees are the tasks the cadence has produced, each carrying
+// schedule_id. So "next due" is the earliest due_date among that schedule's
+// open tasks (scheduleResponse.NextDue). Setting it here moves that task, or
+// creates one when the schedule has nothing open, which is what a person
+// editing "next due" on a dead schedule means. The rrule is NOT stepped from
+// here — apps/mcp/internal/maintenance/task.go nextDue() does that when a task
+// is completed, so an edit cannot fork the cadence.
+//
+// WRITE ROLE: family only (ActWrite), the same rule as every other schedule
+// write. A linked vendor may edit only a schedule assigned to them (#4799):
+// anyone else's is a 404, not a 403.
+// PATCH /api/v1/maintenance/schedules/{id}.
+func (h *Handler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.ClaimsFromContext(r.Context())
+	if claims == nil {
+		apierr.Forbidden(w, "authentication required")
+		return
+	}
+
+	householdID, err := uuid.Parse(claims.HouseholdID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+
+	scheduleID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		apierr.BadRequest(w, "invalid schedule id")
+		return
+	}
+
+	existing, err := h.repo.GetSchedule(r.Context(), scheduleID, householdID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+	if existing == nil {
+		apierr.NotFound(w, "schedule not found")
+		return
+	}
+	scope, ok := h.vendorScope(w, r, claims, householdID)
+	if !ok {
+		return
+	}
+	if !ownJob(scope, existing.VendorID) {
+		apierr.NotFound(w, "schedule not found")
+		return
+	}
+
+	var req updateScheduleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierr.BadRequest(w, "invalid request body")
+		return
+	}
+
+	if req.RRule != nil && *req.RRule == "" {
+		apierr.BadRequest(w, "rrule cannot be empty; a schedule with no cadence is not a schedule")
+		return
+	}
+
+	updates := &Schedule{}
+	if req.Name != nil {
+		updates.Name = *req.Name
+	}
+	if req.Description != nil {
+		updates.Description = req.Description
+	}
+	if req.RRule != nil {
+		updates.RRule = *req.RRule
+	}
+	if req.EstimatedCost != nil {
+		updates.EstimatedCost = req.EstimatedCost
+	}
+	var subj *subject.Subject
+	if req.ClearSubject {
+		if req.Fields != (subject.Fields{}) {
+			apierr.BadRequest(w, "clear_subject cannot be combined with a property, asset or vehicle")
+			return
+		}
+		subj = &subject.Subject{}
+	} else if req.Fields != (subject.Fields{}) {
+		subj = &subject.Subject{PropertyID: existing.PropertyID, VehicleID: existing.VehicleID, AssetID: existing.AssetID}
+		if err := req.Fields.Apply(subj); err != nil {
+			apierr.BadRequest(w, err.Error())
+			return
+		}
+	}
+
+	var due *time.Time
+	if req.DueDate != nil {
+		due, err = parseDate(req.DueDate)
+		if err != nil {
+			apierr.BadRequest(w, "invalid due_date format; use YYYY-MM-DD or RFC3339")
+			return
+		}
+	}
+
+	updated, err := h.repo.UpdateSchedule(r.Context(), scheduleID, householdID, updates, subj)
+	if err != nil && !errors.Is(err, ErrNoScheduleFields) {
+		apierr.DB(w, err)
+		return
+	}
+	if errors.Is(err, ErrNoScheduleFields) && due == nil {
+		apierr.BadRequest(w, "no fields to update")
+		return
+	}
+	if updated == nil {
+		apierr.NotFound(w, "schedule not found")
+		return
+	}
+
+	if due != nil {
+		if err := h.setNextDue(r.Context(), householdID, updated, due); err != nil {
+			apierr.DB(w, err)
+			return
+		}
+	}
+
+	h.indexSchedule(r.Context(), updated)
+
+	next, err := h.repo.NextDueBySchedule(r.Context(), householdID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+	apierr.JSON(w, http.StatusOK, map[string]any{"data": withNextDue(toScheduleResponse(updated), next)})
+}
+
+// setNextDue writes date onto the schedule's earliest open task, or creates
+// the first task from the schedule when it has none open. The task inherits
+// the schedule's subject, so editing where a schedule lives also moves the
+// task that carries its date.
+func (h *Handler) setNextDue(ctx context.Context, householdID uuid.UUID, s *Schedule, date *time.Time) error {
+	open, err := h.repo.OpenTaskForSchedule(ctx, householdID, s.ID)
+	if err != nil {
+		return err
+	}
+	if open != nil {
+		updated, err := h.repo.UpdateTask(ctx, open.ID, &Task{DueDate: date}, nil)
+		if err != nil {
+			return err
+		}
+		if updated != nil {
+			h.syncToCalendar(ctx, householdID, updated)
+			h.indexTask(ctx, updated)
+		}
+		return nil
+	}
+
+	task := &Task{
+		HouseholdID: householdID,
+		ScheduleID:  &s.ID,
+		PropertyID:  s.PropertyID,
+		AssetID:     s.AssetID,
+		VehicleID:   s.VehicleID,
+		Name:        s.Name,
+		Description: s.Description,
+		Status:      TaskStatusPending,
+		DueDate:     date,
+		VendorID:    s.VendorID,
+	}
+	created, err := h.repo.CreateTask(ctx, task)
+	if err != nil {
+		return err
+	}
+	h.syncToCalendar(ctx, householdID, created)
+	h.indexTask(ctx, created)
+	return nil
+}
+
+// CreateTaskFromSchedule turns a schedule into a task now — the "do the next
+// one" action, and how a family starts a cadence that has never run.
+//
+// The task copies the schedule's name, description, subject and vendor (the
+// one-subject rule the schedule already satisfies), and its due date is
+// due_date from the body when given, otherwise the schedule's current next_due,
+// otherwise today in the household's eyes is left to the client: the API takes
+// a date rather than reading a clock, so a task made at 23:50 is not filed on
+// tomorrow's date by a server in another zone.
+//
+// schedule_id is set, so completing the task makes the next one from the
+// cadence (apps/mcp/internal/maintenance/task.go nextDue). Duplicates are
+// allowed on purpose: "also do the gutters this week" is a real request, and
+// the board groups by date.
+//
+// PATCH role model: ActWrite (family).
+// POST /api/v1/maintenance/schedules/{id}/tasks.
+func (h *Handler) CreateTaskFromSchedule(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.ClaimsFromContext(r.Context())
+	if claims == nil {
+		apierr.Forbidden(w, "authentication required")
+		return
+	}
+
+	householdID, err := uuid.Parse(claims.HouseholdID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+
+	scheduleID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		apierr.BadRequest(w, "invalid schedule id")
+		return
+	}
+
+	schedule, err := h.repo.GetSchedule(r.Context(), scheduleID, householdID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+	if schedule == nil {
+		apierr.NotFound(w, "schedule not found")
+		return
+	}
+	scope, ok := h.vendorScope(w, r, claims, householdID)
+	if !ok {
+		return
+	}
+	if !ownJob(scope, schedule.VendorID) {
+		apierr.NotFound(w, "schedule not found")
+		return
+	}
+
+	var req createTaskRequest
+	// An empty body is fine: the task then inherits everything.
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			apierr.BadRequest(w, "invalid request body")
+			return
+		}
+	}
+	// A task from a schedule must not carry a subject: the schedule's is the
+	// truth, and letting the body override it would put the gutters on the van.
+	if req.Fields != (subject.Fields{}) {
+		apierr.BadRequest(w, "a task created from a schedule takes the schedule's property, asset and vehicle")
+		return
+	}
+
+	due, err := parseDate(req.DueDate)
+	if err != nil {
+		apierr.BadRequest(w, "invalid due_date format; use YYYY-MM-DD or RFC3339")
+		return
+	}
+	if due == nil {
+		next, err := h.repo.NextDueBySchedule(r.Context(), householdID)
+		if err != nil {
+			apierr.InternalError(w, err)
+			return
+		}
+		if d, ok := next[schedule.ID]; ok {
+			due = &d
+		}
+	}
+
+	name := schedule.Name
+	if req.Name != "" {
+		name = req.Name
+	}
+
+	task := &Task{
+		HouseholdID: householdID,
+		ScheduleID:  &schedule.ID,
+		PropertyID:  schedule.PropertyID,
+		AssetID:     schedule.AssetID,
+		VehicleID:   schedule.VehicleID,
+		Name:        name,
+		Description: schedule.Description,
+		Status:      TaskStatusPending,
+		DueDate:     due,
+		VendorID:    schedule.VendorID,
+	}
+	created, err := h.repo.CreateTask(r.Context(), task)
+	if err != nil {
+		apierr.DB(w, err)
+		return
+	}
+
+	h.syncToCalendar(r.Context(), householdID, created)
+	h.indexTask(r.Context(), created)
+
+	apierr.JSON(w, http.StatusCreated, map[string]any{"data": toTaskResponse(created)})
 }

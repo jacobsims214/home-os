@@ -129,6 +129,20 @@ var expectedAccess = map[string][]string{
 	"GET /api/v1/vendors/{id}":    sitters,
 	"PUT /api/v1/vendors/{id}":    family,
 	"DELETE /api/v1/vendors/{id}": family,
+	// The payee's portal login is a credential WRITE, not a vendor write:
+	// it attaches a secrets row, so it follows ResSecrets (#5497).
+	"PUT /api/v1/vendors/{id}/portal-secret": family,
+
+	// Payment accounts (#5497, migration 075). The account row is
+	// money-adjacent, so reading and writing it follows ResBills; linking the
+	// bank login is a credential write and follows ResSecrets. A viewer has
+	// bills read but not secrets, so the split is visible here.
+	"GET /api/v1/payment-accounts":             readers,
+	"POST /api/v1/payment-accounts":            family,
+	"GET /api/v1/payment-accounts/{id}":        readers,
+	"PUT /api/v1/payment-accounts/{id}":        family,
+	"DELETE /api/v1/payment-accounts/{id}":     family,
+	"PUT /api/v1/payment-accounts/{id}/secret": family,
 
 	"GET /api/v1/calendars":                          sitters,
 	"POST /api/v1/calendars":                         family,

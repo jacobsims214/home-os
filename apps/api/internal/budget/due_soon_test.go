@@ -114,13 +114,21 @@ func newDueSoonFixture(t *testing.T) dueSoonFixture {
 }
 
 // bill inserts a bill and returns its id. amount is cents; nil keeps it NULL.
+//
+// created_at is fixedToday, not NOW(). billcal.Rule anchors a monthly bill's
+// series at its created month (it has no other anchor), so a bill created in
+// the real month and asked about on fixedToday's window has no occurrence
+// inside it: the mirror disagrees with billdue, which computes from today.
+// Pinning the column keeps the fixture internally consistent whenever this
+// runs, which is what TestDueSoon_DueDatesAreCalendarOccurrences needs (it
+// dates from 2026-11).
 func (d dueSoonFixture) bill(t *testing.T, name string, amount *int64, freq string, dueDay *int, dueDate *time.Time, paid, paidFor *time.Time) string {
 	t.Helper()
 	var id string
 	require.NoError(t, d.pool.QueryRow(context.Background(),
-		`INSERT INTO bills (household_id, name, amount, frequency, due_day, due_date, paid_date, paid_for_due_date)
-		 VALUES ($1, $2, $3::numeric / 100, $4, $5, $6, $7, $8) RETURNING id::text`,
-		d.hh, name, amount, freq, dueDay, dueDate, paid, paidFor).Scan(&id))
+		`INSERT INTO bills (household_id, name, amount, frequency, due_day, due_date, paid_date, paid_for_due_date, created_at)
+		 VALUES ($1, $2, $3::numeric / 100, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
+		d.hh, name, amount, freq, dueDay, dueDate, paid, paidFor, fixedToday).Scan(&id))
 	return id
 }
 
