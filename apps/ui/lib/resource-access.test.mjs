@@ -12,6 +12,8 @@ import {
   canReadNotes,
   canSeeEntity,
   canSeeFiles,
+  canSeeGuides,
+  canSeeReference,
   canSeeSecrets,
   canWriteFiles,
   canWriteNotes,
@@ -37,6 +39,26 @@ test("secrets: family roles only", () => {
   for (const role of FAMILY) assert.equal(canSeeSecrets(role), true, role);
   for (const role of ["viewer", "housesitter", "vendor"]) {
     assert.equal(canSeeSecrets(role), false, role);
+  }
+});
+
+test("the family reference is gated by its SURFACE, not by the API's read grant (#6067)", () => {
+  // ResKB read is rolesEveryone, so every role may read a doc BY API — that is
+  // canSeeEntity("vendor", "kb_doc") and it must stay true. The reference page
+  // is the second half of the Guides section (ResGuides = rolesSitter), so a
+  // role with no Guides section has no way to open one of its rows.
+  assert.equal(canSeeEntity("vendor", "kb_doc"), true, "the API lets a vendor read a doc");
+  for (const role of [...FAMILY, "viewer", "housesitter"]) {
+    assert.equal(canSeeReference(role), true, `${role} reaches Guides and so Reference`);
+  }
+  assert.equal(canSeeReference("vendor"), false, "a vendor has no Guides section to land in");
+  // Unknown/loading role: draw it, like every other group (`null` = still loading).
+  assert.equal(canSeeReference(null), true);
+  assert.equal(canSeeReference(undefined), true);
+  assert.equal(canSeeReference("nonsense"), false, "an unknown role fails closed");
+  // Guides' grant and Reference's are the same surface, so they never diverge.
+  for (const role of [...FAMILY, "viewer", "housesitter", "vendor", null]) {
+    assert.equal(canSeeReference(role), canSeeGuides(role), String(role));
   }
 });
 

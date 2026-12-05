@@ -232,7 +232,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # node --test loads lib/auth/node-ts-resolve.mjs, which needs registerHooks (Node 22.15+)
+          node-version: "24"
           cache: npm
           cache-dependency-path: apps/ui/package-lock.json
       - run: npm ci

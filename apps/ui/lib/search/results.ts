@@ -41,7 +41,7 @@
  *    place that decides which, so the page cannot render a blank panel.
  */
 
-import { canSeeEntity, canSeeFiles, canSeeSecrets } from "../resource-access.ts";
+import { canSeeEntity, canSeeFiles, canSeeReference, canSeeSecrets } from "../resource-access.ts";
 import { billDueFor } from "../today/due.ts";
 import { formatDueLabel, formatMoney } from "../today/agenda.ts";
 
@@ -232,12 +232,19 @@ export const GROUPS: readonly GroupDef[] = [
     // reason: the sitter needs the router doc), so this group is drawn for
     // everyone the Guides section reaches. A vendor can read a doc by API but
     // has no nav to the surface; the API still answers their search.
+    //
+    // That second half is load-bearing (#6067): the group's gate is the
+    // SURFACE's grant (ResGuides = rolesSitter, which is what the Guides
+    // section in nav-config uses), not the API's. Gating on canSeeEntity alone
+    // drew a Reference heading for a vendor whose every row opens a page the
+    // vendor cannot open — the same leak #4696 forbids, one level down. See
+    // canSeeReference in lib/resource-access.ts.
     id: "kb_doc",
     label: "Reference",
     kind: "doc",
     entityTypes: ["kb_doc"],
     open: "link",
-    canSee: (role) => canSeeEntity(role, "kb_doc"),
+    canSee: (role) => canSeeReference(role),
   },
   {
     id: "credential",
