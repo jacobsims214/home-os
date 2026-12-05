@@ -102,16 +102,23 @@ interface Stub {
   writes: { method: string; url: string; body: unknown }[];
   revisions: Rev[];
   row: Row;
+  /** Set once DELETE has been served, so a test can prove the guide is gone. */
+  deleted: boolean;
 }
 
 /**
  * A stateful stub of the guides API, at the paths the UI actually calls:
- * GET/PUT one guide, GET its revisions, GET one revision, POST a restore.
- * `?*` is allowed everywhere because apiFetch may add nothing but the tests
- * must not be brittle about it.
+ * GET/PUT/DELETE one guide, GET its revisions, GET one revision, POST a
+ * restore. `?*` is allowed everywhere because apiFetch may add nothing but the
+ * tests must not be brittle about it.
  */
-async function stubGuideApi(page: Page): Promise<Stub> {
-  const stub: Stub = { writes: [], revisions: seedRevisions(), row: { ...GUIDE } };
+async function stubGuideApi(page: Page, role = "owner"): Promise<Stub> {
+  const stub: Stub = {
+    writes: [],
+    revisions: seedRevisions(),
+    row: { ...GUIDE },
+    deleted: false,
+  };
 
   await page.route("**/bff/me/households", (route: Route) =>
     route.fulfill({
@@ -121,7 +128,7 @@ async function stubGuideApi(page: Page): Promise<Stub> {
             id: "h1",
             name: "Sims",
             timezone: "UTC",
-            role: "owner",
+            role,
             joined_at: "2026-01-01T00:00:00Z",
             is_default: true,
             current: true,
@@ -135,6 +142,15 @@ async function stubGuideApi(page: Page): Promise<Stub> {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     const method = req.method();
+
+    // DELETE /guides/{id} (HOME-OS-6042): the real handler answers 204, and the
+    // guide's revisions cascade with it, so the stub drops both.
+    if (method === "DELETE") {
+      stub.writes.push({ method, url: path, body: null });
+      stub.deleted = true;
+      stub.revisions = [];
+      return route.fulfill({ status: 204, body: "" });
+    }
 
     if (method === "PUT") {
       const body = JSON.parse(req.postData() ?? "{}");
@@ -212,6 +228,13 @@ async function stubGuideApi(page: Page): Promise<Stub> {
           })),
         },
       });
+    }
+
+    // The list the person lands on after a delete. A deleted guide is gone
+    // from it (the real GET /guides answers an array), so the page cannot show
+    // a card for the guide they just removed.
+    if (method === "GET" && /\/guides\/?$/.test(path)) {
+      return route.fulfill({ json: { data: stub.deleted ? [] : [stub.row] } });
     }
 
     return route.fulfill({ json: { data: stub.row } });
@@ -360,6 +383,67 @@ test.describe("guides: edit and revision history (#5309)", () => {
     const path = testInfo.outputPath("desktop-guides-history.png");
     await page.screenshot({ path, fullPage: true });
     await testInfo.attach("desktop-guides-history", { path, contentType: "image/png" });
+  });
+
+  /**
+   * Delete (HOME-OS-6042): the one verb that had no UI. A guide is deleted from
+   * its own page, behind a confirm - never from a swipe or a stray tap, because
+   * the saved versions go with it and there is no undo.
+   */
+  test("phone 390: deleting a guide asks first, then sends DELETE and returns to the list", async ({
+    loggedInPage: page,
+  }, testInfo) => {
+    onlyOn("phone");
+    const stub = await stubGuideApi(page);
+    await page.goto("/dashboard/guides/g1");
+    await expect(page.locator("[data-guide-detail]")).toBeVisible();
+
+    await page.locator("[data-guide-delete-button]").click();
+
+    // The confirm is the only thing between a mis-tap and a lost how-to. Both
+    // halves are asserted: the title says which guide, the body says the saved
+    // versions go with it and that there is no undo.
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Delete guide");
+    await expect(dialog).toContainText("Its saved versions go with it");
+    await expect(dialog).toContainText("cannot be undone");
+    await expectNoHorizontalOverflow(page);
+    await snap(page, testInfo, "guides-delete-confirm");
+
+    // Cancelling sends NOTHING. This is the assertion that makes the confirm
+    // real rather than decorative: the page is still showing the guide and no
+    // DELETE left the browser.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator("[data-guide-detail]")).toBeVisible();
+    expect(stub.writes.filter((w) => w.method === "DELETE")).toHaveLength(0);
+
+    // And confirming sends exactly one DELETE for this guide, then leaves for
+    // the list - staying on a page whose guide is gone would show the error
+    // state for something the person just did on purpose.
+    await page.locator("[data-guide-delete-button]").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+
+    await expect
+      .poll(() => stub.writes.filter((w) => w.method === "DELETE").length, { message: "one delete" })
+      .toBe(1);
+    expect(stub.writes.find((w) => w.method === "DELETE")!.url).toContain("/guides/g1");
+    expect(stub.deleted).toBe(true);
+    await page.waitForURL("**/dashboard/guides");
+    // The list is what the person lands on, and it is already refetched: no
+    // stale card for a guide that no longer exists.
+    expect(stub.writes.filter((w) => w.method === "DELETE")).toHaveLength(1);
+  });
+
+  /** A viewer or house sitter reads guides; the delete is not offered to them. */
+  test("phone 390: a house sitter is not offered delete or edit", async ({ loggedInPage: page }) => {
+    onlyOn("phone");
+    await stubGuideApi(page, "housesitter");
+    await page.goto("/dashboard/guides/g1");
+    await expect(page.locator("[data-guide-detail]")).toBeVisible();
+    await expect(page.locator("[data-guide-delete-button]")).toHaveCount(0);
+    await expect(page.locator("[data-guide-edit-button]")).toHaveCount(0);
   });
 });
 
