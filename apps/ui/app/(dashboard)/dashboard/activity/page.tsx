@@ -19,14 +19,32 @@
  * read the feed. A housesitter or a vendor reaching this URL (a bookmark, a
  * back button) gets a plain explanation, not the panel: the API answers 403, and
  * the page says that rather than showing an error it cannot fix.
+ *
+ * ## The two filters (#6053)
+ *
+ * The table exists to answer "what changed about this property" and "what has
+ * the other adult done", so the page narrows by ENTITY and by ACTOR. The API has
+ * always answered both (`entity_type` / `entity_id` and `member`, activity
+ * handler's parseFilter); before this ticket the page forwarded the first only
+ * when a link handed it over and never read the second — so a person's "Their
+ * activity" link (dashboard/people/[id]/page.tsx) showed the whole family feed.
+ *
+ * The URL is the state, as on every other filtered hub in the app
+ * (dashboard/lists/page.tsx): back returns to the previous filter, and a link
+ * another page builds is the same thing these controls build. `entity_type`
+ * alone is one kind of record; `entity_type` AND `entity_id` together is one
+ * record's own trail, which is what a credential's page links to.
+ *
+ * Read-only, deliberately: activity_log is append-only (migration 050 writes it
+ * from triggers only). This page has no write verb and must not grow one.
  */
 
 import { Suspense } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Button, Card } from "@mantine/core";
-import { IconAlertTriangle, IconArrowLeft, IconHistory, IconRefresh } from "@tabler/icons-react";
+import { Button, Card, Select } from "@mantine/core";
+import { IconAlertTriangle, IconArrowLeft, IconFilter, IconHistory, IconRefresh } from "@tabler/icons-react";
 import { NAV_ICON_STROKE } from "@/components/shared/nav-config";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import { ActivityRowView } from "@/components/today/ActivityFeed";
@@ -34,6 +52,17 @@ import { canReadActivity, roleKnown } from "@/lib/resource-access";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { ActivityRow } from "@/lib/today/agenda";
 import { useActivityRecordExistence, useMe, usePeople } from "@/lib/today/api";
+import {
+  activityCopy,
+  activityFilterSummary,
+  activityHref,
+  entityKindOptions,
+  hasActivityFilter,
+  personOptions,
+  withEntityKind,
+  withMember,
+  type ActivityFilters,
+} from "@/lib/today/activity-filters";
 
 const PAGE_SIZE = 50;
 
@@ -72,14 +101,19 @@ function ActivityLoading() {
 
 function ActivityPageBody() {
   const role = useNavRole();
-  // A credential's page links here with ?entity_type=secret&entity_id=<id>
-  // (#4575): that is that credential's slice of the trail — every agent read
-  // of it. The API has filtered on entity_type/entity_id all along
-  // (activity/handler.go parseFilter); the page just never passed them on.
+  const router = useRouter();
+  // The filters come from the URL, whether a link built them (#4575's
+  // credential trail, a person's "Their activity") or a control on this page
+  // did. Both are the same shape, so there is one code path for both.
   const params = useSearchParams();
-  const entityType = params.get("entity_type") ?? undefined;
-  const entityId = params.get("entity_id") ?? undefined;
-  const filtered = !!(entityType || entityId);
+  const filters: ActivityFilters = {
+    entityType: params.get("entity_type") ?? undefined,
+    entityId: params.get("entity_id") ?? undefined,
+    member: params.get("member") ?? undefined,
+  };
+  const { entityType, entityId, member } = filters;
+  const filtered = hasActivityFilter(filters);
+  // Read-only, and it stays that way: nothing on this page writes activity_log.
   // Three states, not two: the role is unknown (GET /me/households in flight),
   // known and allowed, or known and refused. Only the last one is the
   // "not your access" message — telling a viewer they may not read the feed
@@ -91,11 +125,13 @@ function ActivityPageBody() {
   const me = useMe();
   const viewerUserId = me.data?.id ?? null;
   const people = usePeople(canRead);
+  const peopleRows = people.data?.data ?? [];
 
   const feed = useInfiniteQuery({
-    // The filter is part of the key: a credential's trail and the whole feed
-    // are different lists and must not share a cache entry.
-    queryKey: ["activity", "all", entityType ?? "", entityId ?? ""],
+    // Every filter is part of the key: a credential's trail, one person's
+    // changes and the whole feed are different lists and must not share a
+    // cache entry (switching the actor must not show the previous name's rows).
+    queryKey: ["activity", "all", entityType ?? "", entityId ?? "", member ?? ""],
     queryFn: ({ pageParam }) =>
       apiFetch<ActivityPage>("/api/v1/activity", {
         params: {
@@ -103,6 +139,7 @@ function ActivityPageBody() {
           cursor: pageParam ?? undefined,
           entity_type: entityType,
           entity_id: entityId,
+          member,
         },
       }),
     initialPageParam: null as string | null,
@@ -116,6 +153,21 @@ function ActivityPageBody() {
   const exists = useActivityRecordExistence(entries, canRead);
   const forbidden = feed.error instanceof ApiError && feed.error.status === 403;
 
+  // A filter change is a new URL, not local state (the app's shareable-view
+  // rule), so a shared link and a tapped control mean the same thing.
+  const go = (next: ActivityFilters) => router.replace(activityHref(next), { scroll: false });
+  const kindChoices = entityKindOptions(role);
+  const actorChoices = personOptions(peopleRows);
+  const filterSummary = activityFilterSummary(filters, peopleRows);
+  // The copy names the actor once the people list answers the id; before that
+  // (and when the id is unknown) it is the neutral filter wording.
+  const copy = activityCopy(filters, peopleRows);
+  // The select shows a choice only when it has a label for it. A `member` the
+  // people list does not answer (still loading, a user id, a person since
+  // removed) is still applied by the API — the summary line below says so —
+  // rather than printing a raw uuid in the control.
+  const actorValue = member && actorChoices.some((o) => o.value === member) ? member : null;
+
   return (
     <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-4 pb-8 pt-4 md:px-6 md:pt-6">
       <div>
@@ -128,11 +180,7 @@ function ActivityPageBody() {
         </Link>
         {/* The shell's header already prints "Family activity" (nav-config's
             ROUTE_TITLES), so this page does not repeat it: one h1 per screen. */}
-        <p className="mt-1 text-sm text-ink-2">
-          {filtered
-            ? "Every time an agent was given this credential, newest first, with who asked and which assistant read it."
-            : "Every change in this family, newest first, with the person who made it and the assistant it came through."}
-        </p>
+        <p className="mt-1 text-sm text-ink-2">{copy.body}</p>
         {filtered && (
           <Link
             href="/dashboard/activity"
@@ -142,6 +190,57 @@ function ActivityPageBody() {
           </Link>
         )}
       </div>
+
+      {/* The two questions the log exists to answer, as two controls. Hidden
+          for a role that cannot read the feed at all: the forbidden card
+          below is the answer there, not a filter over nothing. Each choice
+          rewrites the URL, so back works and a link carries the view. */}
+      {canRead && !forbidden && (
+        <div className="flex flex-col gap-3 sm:flex-row" data-activity-filters>
+          <Select
+            aria-label="What kind of record"
+            placeholder="Everything"
+            data={kindChoices}
+            value={entityType ?? null}
+            onChange={(v) => go(withEntityKind(filters, v))}
+            clearable
+            searchable={kindChoices.length > 8}
+            nothingFoundMessage="No kinds here"
+            comboboxProps={{ withinPortal: true }}
+            data-testid="activity-entity-filter"
+            className="min-w-0 flex-1"
+          />
+          <Select
+            aria-label="Who made the change"
+            placeholder="Anyone"
+            data={actorChoices}
+            // A URL naming an actor this list does not know is still applied
+            // by the API; the summary line below says so instead of the control
+            // printing a raw uuid.
+            value={actorValue}
+            onChange={(v) => go(withMember(filters, v))}
+            clearable
+            searchable={actorChoices.length > 8}
+            nothingFoundMessage="Only people with a login can have made a change"
+            comboboxProps={{ withinPortal: true }}
+            data-testid="activity-actor-filter"
+            className="min-w-0 flex-1"
+          />
+        </div>
+      )}
+
+      {/* What is in force, in words, so the feed cannot be silently narrow. */}
+      {canRead && !forbidden && filtered && (
+        <p className="-mt-1 flex flex-wrap items-center gap-x-1.5 text-[13px] text-ink-3" data-activity-filter-summary>
+          <IconFilter size={14} stroke={NAV_ICON_STROKE} aria-hidden />
+          {filterSummary.subject}
+          {filterSummary.actor ? (
+            <>
+              · by <b className="font-semibold text-ink-2">{filterSummary.actor}</b>
+            </>
+          ) : null}
+        </p>
+      )}
 
       {known && (!canRead || forbidden) ? (
         <Card withBorder radius="md" padding="md" data-testid="activity-forbidden">
@@ -201,14 +300,19 @@ function ActivityPageBody() {
               <IconHistory size={20} stroke={NAV_ICON_STROKE} />
             </span>
             <div className="min-w-0">
-              <p className="text-[15px] font-semibold text-ink">
-                {filtered ? "No agent has used this credential yet" : "No changes yet"}
-              </p>
-              <p className="mt-0.5 text-[13px] leading-snug text-ink-3">
-                {filtered
-                  ? "Each time an agent reads this credential, a row appears here: who asked, which assistant, and when. Nothing here means nothing has been read."
-                  : "Every create, update and delete in this family lands here with who did it. It starts filling as soon as anyone — or their assistant — changes something."}
-              </p>
+              <p className="text-[15px] font-semibold text-ink">{copy.empty.title}</p>
+              <p className="mt-0.5 text-[13px] leading-snug text-ink-3">{copy.empty.body}</p>
+              {filtered && (
+                <Button
+                  size="xs"
+                  variant="default"
+                  mt="xs"
+                  onClick={() => go({})}
+                  data-testid="activity-clear-filters"
+                >
+                  Show all family activity
+                </Button>
+              )}
             </div>
           </div>
         </Card>
@@ -221,7 +325,7 @@ function ActivityPageBody() {
                 entry={entry}
                 viewerUserId={viewerUserId}
                 exists={exists.exists.get(entry.id)}
-                people={people.data?.data ?? []}
+                people={peopleRows}
               />
             ))}
           </ul>
