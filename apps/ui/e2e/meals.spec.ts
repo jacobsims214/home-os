@@ -804,6 +804,57 @@ test.describe("error and empty states", () => {
 test.describe("household day beats a UTC browser clock", () => {
   test.use({ timezoneId: "UTC" });
 
+  test("phone 390: any slot of a day can be set, changed and cleared (#6040)", async ({ loggedInPage: page }) => {
+    onlyOn("phone");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await freezeToday(page);
+    const writes = await stubApi(page);
+    await gotoMeals(page);
+
+    // The week row reaches the whole day, not only its dinner.
+    await page.locator('[data-meal-day="2026-11-18"] [data-meal-slots-inline]').click();
+    const sheet = page.locator("[data-meal-slot-body]");
+    await expect(sheet).toBeVisible();
+
+    // All four slots are on the sheet, in the order a day happens.
+    await expect(page.locator("[data-meal-slot]")).toHaveCount(4);
+    await expect(page.locator("[data-meal-slot]").first()).toHaveAttribute("data-meal-slot", "breakfast");
+    // Wednesday's breakfast already exists, so that row offers Change + Clear,
+    // and its lunch does not.
+    await expect(page.locator('[data-meal-slot="breakfast"] [data-meal-slot-title]')).toHaveText("Pancakes");
+    await expect(page.locator('[data-meal-slot="lunch"] [data-meal-slot-clear]')).toHaveCount(0);
+
+    // SET a free-text meal in an empty slot: lunch was empty, now it is not.
+    await page.locator('[data-meal-slot="lunch"] [data-meal-slot-edit]').click();
+    await page.locator('[data-meal-slot="lunch"] [data-meal-slot-text]').fill("Leftovers");
+    await page.locator('[data-meal-slot="lunch"] [data-meal-slot-save]').click();
+
+    await expect.poll(() => writes.length).toBeGreaterThan(0);
+    const setLunch = writes.find((w) => w.method === "PUT" && w.url.includes("/meal-plans/"))!;
+    // The SLOT is the whole point: not "dinner".
+    expect(setLunch.url).toBe("/bff/meal-plans/2026-11-18/lunch");
+    expect(setLunch.body).toEqual({ title: "Leftovers" });
+
+    // CHANGE the same slot: the same PUT, an upsert on the server's unique
+    // (household, date, slot) — no delete first, and no taken-slot error.
+    writes.length = 0;
+    await page.locator('[data-meal-slot="lunch"] [data-meal-slot-edit]').click();
+    await page.locator('[data-meal-slot="lunch"] [data-meal-slot-recipe="r1"]').click();
+    await expect.poll(() => writes.length).toBeGreaterThan(0);
+    const changeLunch = writes.find((w) => w.method === "PUT")!;
+    expect(changeLunch.url).toBe("/bff/meal-plans/2026-11-18/lunch");
+    expect(changeLunch.body).toEqual({ recipe_id: "r1", title: undefined, notes: undefined });
+
+    // CLEAR it: DELETE the same date+slot the PUT used.
+    writes.length = 0;
+    await page.locator('[data-meal-slot="lunch"] [data-meal-slot-clear]').click();
+    await expect.poll(() => writes.length).toBeGreaterThan(0);
+    expect(writes[0].method).toBe("DELETE");
+    expect(writes[0].url).toBe("/bff/meal-plans/2026-11-18/lunch");
+
+    await expectNoHorizontalOverflow(page);
+  });
+
   test("phone 390: 22:30 Wed in New York is Wednesday's dinner, not Thursday's", async ({ loggedInPage: page }, testInfo) => {
     onlyOn("phone");
     await page.setViewportSize({ width: 390, height: 844 });
