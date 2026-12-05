@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -237,6 +238,36 @@ type roomRequest struct {
 	Floor *int    `json:"floor"`
 	Notes *string `json:"notes"`
 }
+
+// updateRoomRequest is a partial room update. The three fields differ in how
+// they clear: name never does (a blank name is rejected), notes is cleared by
+// "", and floor is cleared by JSON null — which is why the floor's presence in
+// the body is tracked apart from its value (FloorSet).
+type updateRoomRequest struct {
+	Name     *string `json:"name"`
+	Floor    *int    `json:"floor"`
+	Notes    *string `json:"notes"`
+	floorSet bool
+}
+
+func (u *updateRoomRequest) UnmarshalJSON(b []byte) error {
+	type plain updateRoomRequest // avoids recursing into this method
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		return err
+	}
+	*u = updateRoomRequest(p)
+	_, u.floorSet = keys["floor"]
+	return nil
+}
+
+// FloorSet reports whether the request named the floor at all: true means set
+// it to Floor (null clears it), false means leave it alone.
+func (u *updateRoomRequest) FloorSet() bool { return u.floorSet }
 
 type roomResponse struct {
 	ID         string  `json:"id"`
@@ -616,4 +647,123 @@ func (h *Handler) CreateRoom(w http.ResponseWriter, r *http.Request) {
 	apierr.JSON(w, http.StatusCreated, map[string]any{
 		"data": toRoomResponse(room),
 	})
+}
+
+// UpdateRoom handles PUT /api/v1/properties/{id}/rooms/{roomId}.
+//
+// A room is renamed (and its floor or notes changed) through its property, the
+// same way it is created: the property id is what scopes the room to the
+// caller's family. Absent fields keep their value; a null floor clears it.
+func (h *Handler) UpdateRoom(w http.ResponseWriter, r *http.Request) {
+	hhID := householdID(w, r)
+	if hhID == uuid.Nil {
+		return
+	}
+
+	propertyID, roomID, ok := roomIDs(w, r)
+	if !ok {
+		return
+	}
+
+	var req updateRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierr.BadRequest(w, "invalid request body")
+		return
+	}
+
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			apierr.BadRequest(w, "name cannot be empty")
+			return
+		}
+		req.Name = &trimmed
+	}
+
+	room, found, err := h.repo.UpdateRoom(r.Context(), hhID, propertyID, roomID, req.Name, req.Floor, req.FloorSet(), req.Notes)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+	if !found {
+		apierr.NotFound(w, "room not found")
+		return
+	}
+
+	apierr.JSON(w, http.StatusOK, map[string]any{
+		"data": toRoomResponse(room),
+	})
+}
+
+// DeleteRoom handles DELETE /api/v1/properties/{id}/rooms/{roomId}.
+//
+// Deleting a room never deletes the things in it: assets.room_id is
+// ON DELETE SET NULL (038) and assets_derive_property() leaves property_id
+// alone when room_id is null, so every asset stays in the property and appears
+// under "Not in a room". As with DeleteProperty, a room that holds anything
+// needs ?confirm=true, and the 409 says exactly what is kept.
+func (h *Handler) DeleteRoom(w http.ResponseWriter, r *http.Request) {
+	hhID := householdID(w, r)
+	if hhID == uuid.Nil {
+		return
+	}
+
+	propertyID, roomID, ok := roomIDs(w, r)
+	if !ok {
+		return
+	}
+
+	if r.URL.Query().Get("confirm") != "true" {
+		count, found, err := h.repo.CountRoomAssets(r.Context(), hhID, propertyID, roomID)
+		if err != nil {
+			apierr.InternalError(w, err)
+			return
+		}
+		if !found {
+			apierr.NotFound(w, "room not found")
+			return
+		}
+		if count > 0 {
+			apierr.JSON(w, http.StatusConflict, map[string]any{
+				"error": apierr.ErrorDetail{
+					Code: "CONFIRM_REQUIRED",
+					Message: fmt.Sprintf(
+						"deleting this room keeps its %d asset(s) in the property, not in a room; repeat with ?confirm=true",
+						count),
+				},
+				"asset_count": count,
+			})
+			return
+		}
+	}
+
+	kept, found, err := h.repo.DeleteRoom(r.Context(), hhID, propertyID, roomID)
+	if err != nil {
+		apierr.InternalError(w, err)
+		return
+	}
+	if !found {
+		apierr.NotFound(w, "room not found")
+		return
+	}
+
+	apierr.JSON(w, http.StatusOK, map[string]any{
+		"data": map[string]any{"deleted": true, "assets_kept": kept},
+	})
+}
+
+// roomIDs parses the property and room ids of a room route, answering the
+// request itself when either is not a UUID.
+func roomIDs(w http.ResponseWriter, r *http.Request) (propertyID, roomID uuid.UUID, ok bool) {
+	propertyID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		apierr.BadRequest(w, "invalid property id")
+		return uuid.Nil, uuid.Nil, false
+	}
+	roomID, err = uuid.Parse(chi.URLParam(r, "roomId"))
+	if err != nil {
+		apierr.BadRequest(w, "invalid room id")
+		return uuid.Nil, uuid.Nil, false
+	}
+	return propertyID, roomID, true
 }

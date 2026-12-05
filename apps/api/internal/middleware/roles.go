@@ -126,13 +126,15 @@ var routeRules = map[string]RouteRule{
 	"POST /api/v1/maintenance/schedules":    rr(auth.ResMaintenance, auth.ActWrite),
 
 	// Properties and rooms.
-	"GET /api/v1/properties":             rr(auth.ResProperties, auth.ActRead),
-	"POST /api/v1/properties":            rr(auth.ResProperties, auth.ActWrite),
-	"GET /api/v1/properties/{id}":        rr(auth.ResProperties, auth.ActRead),
-	"PUT /api/v1/properties/{id}":        rr(auth.ResProperties, auth.ActWrite),
-	"DELETE /api/v1/properties/{id}":     rr(auth.ResProperties, auth.ActWrite),
-	"GET /api/v1/properties/{id}/rooms":  rr(auth.ResProperties, auth.ActRead),
-	"POST /api/v1/properties/{id}/rooms": rr(auth.ResProperties, auth.ActWrite),
+	"GET /api/v1/properties":                        rr(auth.ResProperties, auth.ActRead),
+	"POST /api/v1/properties":                       rr(auth.ResProperties, auth.ActWrite),
+	"GET /api/v1/properties/{id}":                   rr(auth.ResProperties, auth.ActRead),
+	"PUT /api/v1/properties/{id}":                   rr(auth.ResProperties, auth.ActWrite),
+	"DELETE /api/v1/properties/{id}":                rr(auth.ResProperties, auth.ActWrite),
+	"GET /api/v1/properties/{id}/rooms":             rr(auth.ResProperties, auth.ActRead),
+	"POST /api/v1/properties/{id}/rooms":            rr(auth.ResProperties, auth.ActWrite),
+	"PUT /api/v1/properties/{id}/rooms/{roomId}":    rr(auth.ResProperties, auth.ActWrite),
+	"DELETE /api/v1/properties/{id}/rooms/{roomId}": rr(auth.ResProperties, auth.ActWrite),
 
 	// Bills.
 	"GET /api/v1/bills":         rr(auth.ResBills, auth.ActRead),
