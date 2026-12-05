@@ -180,6 +180,8 @@ func registerProtectedRoutes(r chi.Router, d protectedDeps) {
 	r.Delete("/api/v1/maintenance/tasks/{id}", maintenanceHandler.DeleteTask)
 	r.Get("/api/v1/maintenance/schedules", maintenanceHandler.ListSchedules)
 	r.Post("/api/v1/maintenance/schedules", maintenanceHandler.CreateSchedule)
+	r.Patch("/api/v1/maintenance/schedules/{id}", maintenanceHandler.UpdateSchedule)
+	r.Post("/api/v1/maintenance/schedules/{id}/tasks", maintenanceHandler.CreateTaskFromSchedule)
 
 	// Property and Room CRUD
 	propertyRepo := property.NewRepo(d.pool)

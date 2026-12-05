@@ -79,8 +79,8 @@ function expectNoLegacy(body: Body) {
 async function stubVehicles(
   page: Page,
   opts: { fail?: boolean; rows?: unknown[]; detail?: Body } = {},
-): Promise<{ puts: Body[]; posts: Body[] }> {
-  const writes = { puts: [] as Body[], posts: [] as Body[] };
+): Promise<{ puts: Body[]; posts: Body[]; deletes: string[] }> {
+  const writes = { puts: [] as Body[], posts: [] as Body[], deletes: [] as string[] };
   const detail = opts.detail ?? { ...VEHICLES[0] };
 
   await page.route(/\/bff\/vehicles(\?.*)?$/, async (route: Route) => {
@@ -95,6 +95,11 @@ async function stubVehicles(
   });
 
   await page.route("**/bff/vehicles/v1", async (route: Route) => {
+    if (route.request().method() === "DELETE") {
+      writes.deletes.push("v1");
+      // DELETE /api/v1/vehicles/:id answers 204 with no body.
+      return route.fulfill({ status: 204 });
+    }
     if (route.request().method() === "PUT") {
       const body = route.request().postDataJSON() as Body;
       writes.puts.push(body);
@@ -303,6 +308,33 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect(body).toMatchObject({ color: "Red", make: "Ford", model: "F-150" });
       // year is a number in the PUT, as the Go *int field requires.
       expect(body.year).toBe(2021);
+    });
+
+    test("desktop 1440: delete asks first, then DELETEs and returns to the list", async ({
+      loggedInPage: page,
+    }) => {
+      onlyOn("desktop");
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const writes = await stubVehicles(page);
+      await page.goto("/dashboard/vehicles/v1");
+      const main = page.locator("main");
+
+      // #6027: the layout's actions only carry Delete when the page passes
+      // onDelete, so before this the API's DELETE /vehicles/:id had no caller.
+      await main.getByRole("button", { name: "Delete" }).click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toContainText("Delete 2021 Ford F-150?");
+      expect(writes.deletes).toEqual([]); // asking is not deleting
+
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(dialog).toBeHidden();
+      expect(writes.deletes).toEqual([]);
+
+      await main.getByRole("button", { name: "Delete" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+
+      await expect.poll(() => writes.deletes).toEqual(["v1"]);
+      await expect(page).toHaveURL(/\/dashboard\/vehicles$/);
     });
   });
 }

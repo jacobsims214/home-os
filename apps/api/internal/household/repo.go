@@ -32,7 +32,7 @@ func NewRepo(pool *pgxpool.Pool) *Repo {
 func (r *Repo) CreateHousehold(ctx context.Context, name string) (*Household, error) {
 	rows, err := r.pool.Query(ctx,
 		`INSERT INTO households (name) VALUES ($1)
-		 RETURNING id, name, timezone, settings, created_at, updated_at`,
+		 RETURNING id, name, timezone, default_property_id, settings, created_at, updated_at`,
 		name,
 	)
 	if err != nil {
@@ -62,10 +62,10 @@ func (r *Repo) CreateMembership(ctx context.Context, householdID, userID uuid.UU
 // GetHousehold returns a household by ID, scoped to the household.
 func (r *Repo) GetHousehold(ctx context.Context, id uuid.UUID) (*Household, error) {
 	row := r.pool.QueryRow(ctx,
-		`SELECT id, name, timezone, settings, created_at, updated_at
+		`SELECT id, name, timezone, default_property_id, settings, created_at, updated_at
 		 FROM households WHERE id = $1`, id)
 	hh := &Household{}
-	err := row.Scan(&hh.ID, &hh.Name, &hh.Timezone, &hh.Settings, &hh.CreatedAt, &hh.UpdatedAt)
+	err := row.Scan(&hh.ID, &hh.Name, &hh.Timezone, &hh.DefaultPropertyID, &hh.Settings, &hh.CreatedAt, &hh.UpdatedAt)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
@@ -87,12 +87,23 @@ var (
 	ErrNotHouseholdManager = errors.New("not allowed to change this household")
 )
 
-// HouseholdUpdate is a change to a household's name and/or timezone. A nil
-// field is left unchanged; both nil changes nothing.
+// HouseholdUpdate is a change to a household's name, timezone and/or default
+// property. A nil Name/Timezone is left unchanged. DefaultPropertyID is
+// applied only when SetDefaultProperty is true (nil then CLEARS the default),
+// so "leave it alone" and "set no default" stay distinguishable — the same
+// shape as MemberUpdate's SetVendor/VendorID.
 type HouseholdUpdate struct {
-	Name     *string
-	Timezone *string
+	Name               *string
+	Timezone           *string
+	SetDefaultProperty bool
+	DefaultPropertyID  *uuid.UUID
 }
+
+// ErrDefaultPropertyNotFound: the default property is not a property of this
+// household. Another family's property answers the same as an unknown id, so
+// property ids cannot be probed (the same rule as households); migration 093's
+// composite FK enforces it too, this only turns it into a clean 400.
+var ErrDefaultPropertyNotFound = errors.New("default property not found")
 
 // UpdateHousehold applies u to householdID on behalf of actorID and returns
 // the updated household.
@@ -128,16 +139,34 @@ func (r *Repo) UpdateHousehold(ctx context.Context, householdID, actorID uuid.UU
 		return nil, ErrNotHouseholdManager
 	}
 
+	// A default property must be one of THIS household's properties. Checked
+	// here (rather than relying on the 093 composite FK alone) so another
+	// family's id is a 400 with a message instead of a 23503 surfacing as a
+	// 500. The FK still backstops a concurrent move/delete.
+	if u.SetDefaultProperty && u.DefaultPropertyID != nil {
+		var ok bool
+		if err := r.pool.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM properties WHERE id = $1 AND household_id = $2)`,
+			*u.DefaultPropertyID, householdID,
+		).Scan(&ok); err != nil {
+			return nil, fmt.Errorf("update household: check default property: %w", err)
+		}
+		if !ok {
+			return nil, ErrDefaultPropertyNotFound
+		}
+	}
+
 	hh := &Household{}
 	err = r.pool.QueryRow(ctx,
 		`UPDATE households
 		 SET name = COALESCE($2, name),
 		     timezone = COALESCE($3, timezone),
+		     default_property_id = CASE WHEN $4 THEN $5::uuid ELSE default_property_id END,
 		     updated_at = NOW()
 		 WHERE id = $1
-		 RETURNING id, name, timezone, settings, created_at, updated_at`,
-		householdID, u.Name, u.Timezone,
-	).Scan(&hh.ID, &hh.Name, &hh.Timezone, &hh.Settings, &hh.CreatedAt, &hh.UpdatedAt)
+		 RETURNING id, name, timezone, default_property_id, settings, created_at, updated_at`,
+		householdID, u.Name, u.Timezone, u.SetDefaultProperty, u.DefaultPropertyID,
+	).Scan(&hh.ID, &hh.Name, &hh.Timezone, &hh.DefaultPropertyID, &hh.Settings, &hh.CreatedAt, &hh.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrHouseholdNotFound // deleted between the two queries
 	}
@@ -152,8 +181,14 @@ type UserHousehold struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	Timezone string    `json:"timezone"`
-	Role     string    `json:"role"`
-	JoinedAt time.Time `json:"joined_at"`
+	// DefaultPropertyID is households.default_property_id: the house a new
+	// record is filed under by default, null when the family has not chosen
+	// one. Carried here (not only on GET /households/me, which serialises the
+	// Household struct's capitalised field names) because /me/households is
+	// the UI's one household source (#5300).
+	DefaultPropertyID *uuid.UUID `json:"default_property_id"`
+	Role              string     `json:"role"`
+	JoinedAt          time.Time  `json:"joined_at"`
 }
 
 // ListForUser returns every household userID is a member of, oldest
@@ -161,7 +196,7 @@ type UserHousehold struct {
 // entry is the one the API uses when a request carries no X-Household-ID.
 func (r *Repo) ListForUser(ctx context.Context, userID uuid.UUID) ([]UserHousehold, error) {
 	rows, err := r.pool.Query(ctx,
-		`SELECT h.id::text, h.name, h.timezone, m.role::text, m.created_at
+		`SELECT h.id::text, h.name, h.timezone, h.default_property_id, m.role::text, m.created_at
 		 FROM memberships m
 		 JOIN households h ON h.id = m.household_id
 		 WHERE m.user_id = $1
@@ -174,7 +209,7 @@ func (r *Repo) ListForUser(ctx context.Context, userID uuid.UUID) ([]UserHouseho
 	out := []UserHousehold{}
 	for rows.Next() {
 		var h UserHousehold
-		if err := rows.Scan(&h.ID, &h.Name, &h.Timezone, &h.Role, &h.JoinedAt); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.Timezone, &h.DefaultPropertyID, &h.Role, &h.JoinedAt); err != nil {
 			return nil, fmt.Errorf("scan user household: %w", err)
 		}
 		out = append(out, h)
@@ -542,9 +577,9 @@ func (r *Repo) CreateFamily(ctx context.Context, ident CreatorIdentity, name, ti
 	hh := &Household{}
 	if err := tx.QueryRow(ctx,
 		`INSERT INTO households (name, timezone) VALUES ($1, $2)
-		 RETURNING id, name, timezone, settings, created_at, updated_at`,
+		 RETURNING id, name, timezone, default_property_id, settings, created_at, updated_at`,
 		name, timezone,
-	).Scan(&hh.ID, &hh.Name, &hh.Timezone, &hh.Settings, &hh.CreatedAt, &hh.UpdatedAt); err != nil {
+	).Scan(&hh.ID, &hh.Name, &hh.Timezone, &hh.DefaultPropertyID, &hh.Settings, &hh.CreatedAt, &hh.UpdatedAt); err != nil {
 		return nil, fmt.Errorf("create family: insert household: %w", err)
 	}
 

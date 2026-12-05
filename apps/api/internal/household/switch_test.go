@@ -60,11 +60,16 @@ func addHousehold(t *testing.T, pool *pgxpool.Pool, name, userID, role string, a
 
 type listed struct {
 	Data []struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		Role      string `json:"role"`
-		IsDefault bool   `json:"is_default"`
-		Current   bool   `json:"current"`
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Timezone string `json:"timezone"`
+		// #6057: the UI's one household source (#5300) carries the default
+		// property too, so Settings -> Household can pre-fill the picker without
+		// fetching the household a second way. Always present: null = none.
+		DefaultPropertyID *string `json:"default_property_id"`
+		Role              string  `json:"role"`
+		IsDefault         bool    `json:"is_default"`
+		Current           bool    `json:"current"`
 	} `json:"data"`
 }
 
@@ -136,8 +141,34 @@ func TestHouseholdSwitch_TwoFamilyUser(t *testing.T) {
 			assert.False(t, got.Data[1].IsDefault)
 			for _, d := range got.Data {
 				assert.Equal(t, d.ID == tc.wantCurrent, d.Current, d.Name)
+				assert.Nil(t, d.DefaultPropertyID, "a seeded family has no default property yet")
 			}
 		}
+	})
+
+	t.Run("me/households carries each family's default property", func(t *testing.T) {
+		// #6057: this is the payload Settings -> Household pre-fills from, and
+		// the only one tagged lowercase (#5300) — GET /households/me serialises
+		// the Go struct's capitalised field names.
+		var pid string
+		require.NoError(t, pool.QueryRow(context.Background(),
+			`INSERT INTO properties (household_id, name) VALUES ($1, 'Older house') RETURNING id::text`,
+			older).Scan(&pid))
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM properties WHERE id = $1`, pid)
+		})
+		_, err := pool.Exec(context.Background(),
+			`UPDATE households SET default_property_id = $1 WHERE id = $2`, pid, older)
+		require.NoError(t, err)
+
+		rec := doWithHousehold(h, "/api/v1/me/households", tok, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var got listed
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.Len(t, got.Data, 2)
+		require.NotNil(t, got.Data[0].DefaultPropertyID)
+		assert.Equal(t, pid, *got.Data[0].DefaultPropertyID)
+		assert.Nil(t, got.Data[1].DefaultPropertyID, "the other family's is still unset")
 	})
 }
 

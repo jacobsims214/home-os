@@ -118,12 +118,14 @@ var routeRules = map[string]RouteRule{
 	"DELETE /api/v1/calendars/{id}/events/{eventId}": rr(auth.ResCalendar, auth.ActWrite),
 
 	// Maintenance: the handler limits update_status to status/notes.
-	"GET /api/v1/maintenance/tasks":         rr(auth.ResMaintenance, auth.ActRead),
-	"POST /api/v1/maintenance/tasks":        rr(auth.ResMaintenance, auth.ActWrite),
-	"PATCH /api/v1/maintenance/tasks/{id}":  rr(auth.ResMaintenance, auth.ActUpdateStatus),
-	"DELETE /api/v1/maintenance/tasks/{id}": rr(auth.ResMaintenance, auth.ActWrite),
-	"GET /api/v1/maintenance/schedules":     rr(auth.ResMaintenance, auth.ActRead),
-	"POST /api/v1/maintenance/schedules":    rr(auth.ResMaintenance, auth.ActWrite),
+	"GET /api/v1/maintenance/tasks":                 rr(auth.ResMaintenance, auth.ActRead),
+	"POST /api/v1/maintenance/tasks":                rr(auth.ResMaintenance, auth.ActWrite),
+	"PATCH /api/v1/maintenance/tasks/{id}":          rr(auth.ResMaintenance, auth.ActUpdateStatus),
+	"DELETE /api/v1/maintenance/tasks/{id}":         rr(auth.ResMaintenance, auth.ActWrite),
+	"GET /api/v1/maintenance/schedules":             rr(auth.ResMaintenance, auth.ActRead),
+	"POST /api/v1/maintenance/schedules":            rr(auth.ResMaintenance, auth.ActWrite),
+	"PATCH /api/v1/maintenance/schedules/{id}":      rr(auth.ResMaintenance, auth.ActWrite),
+	"POST /api/v1/maintenance/schedules/{id}/tasks": rr(auth.ResMaintenance, auth.ActWrite),
 
 	// Properties and rooms.
 	"GET /api/v1/properties":             rr(auth.ResProperties, auth.ActRead),

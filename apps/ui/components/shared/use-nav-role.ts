@@ -9,6 +9,11 @@
  * membership and `current` on the one the request resolved to (the
  * X-Household-ID the BFF sent from the `home-os-household` cookie).
  *
+ * An account with NO household is answered 403 by the API (ErrNoMembership),
+ * not with an empty list; the query below turns exactly that one 403 into
+ * `{data: []}` so "zero families" reaches callers as a fact rather than as a
+ * failed read (#6023, lib/welcome/no-membership.ts).
+ *
  * Which entry counts as "the household I am in" is decided HERE, once, for the
  * whole UI — the switcher, every nav surface and every role-gated page read it
  * through this hook, so they cannot disagree:
@@ -29,6 +34,7 @@
 import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
+import { isNoMembershipError } from "@/lib/welcome/no-membership";
 import { HOUSEHOLD_COOKIE } from "@/lib/household-cookie";
 import { HOUSEHOLD_LIST_QUERY_KEY } from "@/lib/household-switch";
 import { useHouseholdStore } from "@/stores/household";
@@ -39,6 +45,8 @@ export interface MyHousehold {
   id: string;
   name: string;
   timezone: string;
+  /** The house a new record is filed under by default (#6057). Null = none. */
+  default_property_id?: string | null;
   role: string;
   joined_at: string;
   is_default?: boolean;
@@ -51,7 +59,22 @@ export const MY_HOUSEHOLDS_QUERY_KEY = HOUSEHOLD_LIST_QUERY_KEY;
 export function useMyHouseholds() {
   return useQuery({
     queryKey: MY_HOUSEHOLDS_QUERY_KEY,
-    queryFn: () => apiFetch<{ data: MyHousehold[] }>("/api/v1/me/households"),
+    queryFn: async () => {
+      try {
+        return await apiFetch<{ data: MyHousehold[] }>("/api/v1/me/households");
+      } catch (error) {
+        // #6023: a verified account that belongs to NO household is answered
+        // 403 "not a member of any household" by the API, not with an empty
+        // list (ErrNoMembership -> WriteVerifyError; the route is inside
+        // RequireAuth). That 403 IS the answer "zero families", so translate
+        // it into the shape every caller already understands. Every other
+        // failure stays an error on purpose: a failed read is "we don't know",
+        // and unknown must never be read as "no family" (#5409). See
+        // lib/welcome/no-membership.ts for the measured evidence.
+        if (isNoMembershipError(error)) return { data: [] };
+        throw error;
+      }
+    },
     // The list is the user's own families and their roles, so it is not
     // household-scoped data and a switch keeps it (lib/household-switch.ts).
     // Still short-lived: a role change made in another tab shows up quickly.

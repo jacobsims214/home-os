@@ -9,6 +9,7 @@
  *   POST   /lists                  create (name, kind, template_id)
  *   PATCH  /lists/{id}             rename / re-subject / is_template
  *   POST   /lists/{id}/archive|unarchive
+ *   DELETE /lists/{id}             delete (archiving is the reversible option)
  *   GET    /lists/{id}/items       items; ?since= is an incremental feed
  *   POST   /lists/{id}/items       add items
  *   POST   /lists/{id}/items/check   {"item_ids": [...]}  batch, all or none
@@ -364,6 +365,32 @@ export function useUpdateList() {
     onSuccess: (_res, { listId }) => {
       void queryClient.invalidateQueries({ queryKey: listKeys.allRows() });
       void queryClient.invalidateQueries({ queryKey: listKeys.detail(listId) });
+    },
+  });
+}
+
+/**
+ * Delete a list and everything on it. NOT reversible — the UI asks first, and
+ * only offers it from the list's own page, never from the index.
+ *
+ * Archiving is the reversible alternative (the list stays whole and can be
+ * restored from ?archived=1), so delete is deliberately buried one level down
+ * in the actions sheet: two taps and a confirmation, never the default.
+ */
+export function useDeleteList() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ listId }: { listId: string }) =>
+      apiFetch<void>(`/api/v1/lists/${listId}`, { method: "DELETE" }),
+    onSuccess: (_res, { listId }) => {
+      // Only the index's rows are invalidated. The page navigates away on
+      // success, so its detail and feed queries go inactive on their own —
+      // and `removeQueries` here would refetch the detail query while it is
+      // still mounted, painting a 404 error over the screen on the way out.
+      void queryClient.invalidateQueries({ queryKey: listKeys.allRows() });
+      // Belt and braces for a caller that stays put: drop the feed so a stale
+      // list's items cannot come back from the cache if the route is revisited.
+      queryClient.removeQueries({ queryKey: listKeys.feed(listId) });
     },
   });
 }

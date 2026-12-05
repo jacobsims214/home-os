@@ -47,6 +47,13 @@ interface DetailPageLayoutProps {
   /** The back link's text and accessible name; default "Back to <Plural>". */
   backLabel?: string;
   isEditing?: boolean;
+  /**
+   * Whether the role may edit at all (#6035). Default true: every existing page
+   * only mounts this frame for a role that can write. A viewer or a vendor on a
+   * maintenance task passes false, and no Edit/Delete control is drawn — a dead
+   * control a 403 sits behind is exactly what #4564 forbids.
+   */
+  canEdit?: boolean;
   onEdit?: () => void;
   onDelete?: () => void;
   onCancel?: () => void;
@@ -79,6 +86,7 @@ export default function DetailPageLayout({
   backHref,
   backLabel,
   isEditing,
+  canEdit = true,
   onEdit,
   onDelete,
   onCancel,
@@ -155,13 +163,15 @@ export default function DetailPageLayout({
                   </button>
                 </Menu.Target>
                 <Menu.Dropdown>
-                  <Menu.Item
-                    onClick={startEdit}
-                    leftSection={<IconPencil size={18} stroke={ICON_STROKE} aria-hidden />}
-                    className="min-h-11"
-                  >
-                    Edit
-                  </Menu.Item>
+                  {canEdit && (
+                    <Menu.Item
+                      onClick={startEdit}
+                      leftSection={<IconPencil size={18} stroke={ICON_STROKE} aria-hidden />}
+                      className="min-h-11"
+                    >
+                      Edit
+                    </Menu.Item>
+                  )}
                   {onDelete && (
                     <Menu.Item
                       onClick={onDelete}
@@ -177,9 +187,11 @@ export default function DetailPageLayout({
             </div>
             {/* Tablet and desktop: the buttons themselves. */}
             <div className="hidden shrink-0 items-center gap-2 md:flex">
-              <Button variant="default" onClick={startEdit} leftSection={<IconPencil size={16} stroke={ICON_STROKE} />}>
-                Edit
-              </Button>
+              {canEdit && (
+                <Button variant="default" onClick={startEdit} leftSection={<IconPencil size={16} stroke={ICON_STROKE} />}>
+                  Edit
+                </Button>
+              )}
               {onDelete && (
                 <Button color="red" variant="outline" onClick={onDelete} leftSection={<IconTrash size={16} stroke={ICON_STROKE} />}>
                   Delete

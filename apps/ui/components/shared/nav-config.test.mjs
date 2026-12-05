@@ -32,6 +32,10 @@ test("the built sections, in the approved order and groups", () => {
       "calendar",
       "meals",
       "lists",
+      // #5723 added Notifications, right after Lists: the bell's panel worked
+      // but /dashboard/notifications was a 404 and no nav surface linked to it
+      // (R4 D1/P1). It is a MAIN section, like the bell that opens the panel.
+      "notifications",
       "documents",
       "people",
       "properties",
@@ -45,7 +49,7 @@ test("the built sections, in the approved order and groups", () => {
       "settings",
     ],
   );
-  assert.deepEqual(sectionsInGroup("main").map((s) => s.label), ["Today", "Calendar", "Meals", "Lists"]);
+  assert.deepEqual(sectionsInGroup("main").map((s) => s.label), ["Today", "Calendar", "Meals", "Lists", "Notifications"]);
   assert.deepEqual(sectionsInGroup("household").map((s) => s.label), [
     "Documents",
     "People & House",
@@ -175,6 +179,10 @@ test("pageTitle", () => {
   assert.equal(pageTitle("/dashboard/vehicles/abc"), "Vehicles");
   assert.equal(pageTitle("/dashboard/settings"), "Settings");
   assert.equal(pageTitle("/somewhere"), "Home OS");
+  // #5723: the Notifications page keeps the bell's own word, so the header h1
+  // and the bell's accessible name agree; the page is the section's route.
+  assert.equal(pageTitle("/dashboard/notifications"), "Notifications");
+  assert.equal(activeSection("/dashboard/notifications")?.id, "notifications");
 });
 
 // #5409: the shell draws every page's h1 from pageTitle, so a route with no
@@ -242,6 +250,9 @@ test("sectionsForRole follows the household role policy", () => {
     "calendar",
     "meals",
     "lists",
+    // #5723: notifications read is ResNotifications = rolesEveryone, so a
+    // housesitter sees the section and reads its own rows.
+    "notifications",
     "people",
     "properties",
     "assets",
@@ -252,7 +263,9 @@ test("sectionsForRole follows the household role policy", () => {
   ]);
   // A vendor reads properties/assets/maintenance (ResMaintenance put the vendor
   // in its read grant) and has no vehicles, pets or vendors grant.
-  assert.deepEqual(ids("vendor"), ["today", "people", "properties", "assets", "maintenance", "settings"]);
+  // #5723: a vendor reads its own notifications too (ResNotifications read is
+  // rolesEveryone), so the section stays.
+  assert.deepEqual(ids("vendor"), ["today", "notifications", "people", "properties", "assets", "maintenance", "settings"]);
 });
 
 test("sectionsForRole: unknown role yet shows everything; an unrecognised role fails closed", () => {
@@ -263,6 +276,7 @@ test("sectionsForRole: unknown role yet shows everything; an unrecognised role f
   // rolesFabric, so it does not.
   assert.deepEqual(sectionsForRole("superuser").map((s) => s.id), [
     "today",
+    "notifications",
     "people",
     "properties",
     "assets",

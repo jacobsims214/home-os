@@ -22,5 +22,8 @@ test("a new vet contact needs a name", () => {
 });
 
 test("the vet list query sits under the vendor key", () => {
-  assert.equal(vetContactsKey[0], "vendor");
+  // The vendors namespace is plural (lib/query-keys.ts vendorKeys.all), which
+  // is what the Contacts page and "add vet" invalidate. A singular key matched
+  // neither and the picker served a stale list (#6028).
+  assert.equal(vetContactsKey[0], "vendors");
 });
