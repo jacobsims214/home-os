@@ -339,6 +339,39 @@ export function restoredRevisionId(note: string | null | undefined): string | nu
 }
 
 /**
+ * WHEN the version a restore put back was originally written, or null.
+ *
+ * A restore revision's own `created_at` is when the restore HAPPENED, not when
+ * the text it carries was written. Rendering that under "Restored an earlier
+ * version" says "this older version is from today", which is the opposite of
+ * the point: the reader is looking for the age of the text. The note names the
+ * revision it came from, so the answer is that row's `created_at` - and null
+ * when the list has no such row (a revision from another page, or a stale
+ * list), because a wrong date is worse than none.
+ */
+export function restoredRevisionWhen(
+  note: string | null | undefined,
+  revisions: readonly Pick<GuideRevision, "id" | "created_at">[],
+): string | null {
+  const id = restoredRevisionId(note);
+  if (!id) return null;
+  const source = revisions.find((rev) => rev.id === id);
+  return source?.created_at ?? null;
+}
+
+/**
+ * Whether a row is the version the guide says now. The newest revision always
+ * equals `guides.body` (repo.go: every save writes a revision in the same
+ * transaction), so the first row IS current - and it stays current while an
+ * older version is being previewed. Saying otherwise makes the current row
+ * look restorable, and "restoring" what is already the body writes a
+ * duplicate revision into the history for nothing.
+ */
+export function isCurrentRevision(revId: string, revisions: readonly Pick<GuideRevision, "id">[]): boolean {
+  return revisions.length > 0 && revisions[0]?.id === revId;
+}
+
+/**
  * Which revision the guide's body currently equals: the newest one whose body
  * matches. This is how history says "this is what the guide says now" without
  * trusting `updated_at`, and it holds after a restore (which writes the old

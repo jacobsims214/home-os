@@ -54,7 +54,8 @@ import {
   guideIsDirty,
   guideSaveBody,
   restoreWarning,
-  restoredRevisionId,
+  restoredRevisionWhen,
+  isCurrentRevision,
   isRestoreNote,
   revisionAuthor,
   revisionSizeLabel,
@@ -132,6 +133,7 @@ function RevisionRow({
   onPreview,
   onRestore,
   restoring,
+  revisions,
 }: {
   revision: GuideRevision;
   isCurrent: boolean;
@@ -139,10 +141,13 @@ function RevisionRow({
   onPreview: () => void;
   onRestore: () => void;
   restoring: boolean;
+  revisions: readonly GuideRevision[];
 }) {
   const when = revisionWhen(revision.created_at);
   const date = formatGuideDate(revision.created_at);
-  const restored = restoredRevisionId(revision.change_note);
+  // The version this restore brought back, and when THAT text was written -
+  // not when the restore ran, which is what created_at says (lib/guides/model.ts).
+  const restoredWhen = restoredRevisionWhen(revision.change_note, revisions);
 
   return (
     <li
@@ -169,11 +174,9 @@ function RevisionRow({
       {revision.change_note && (
         <p className="mt-1 min-w-0 text-sm text-ink-2 [overflow-wrap:anywhere]" data-guide-revision-note>
           {isRestoreNote(revision.change_note) ? "Restored an earlier version" : revision.change_note}
-          {restored && (
-            <span className="ml-1 text-xs text-ink-3">
-              ({formatGuideDate(revision.created_at) ?? "earlier"})
-            </span>
-          )}
+          <span className="ml-1 text-xs text-ink-3">
+            ({restoredWhen ? `from ${formatGuideDate(restoredWhen) ?? "earlier"}` : "earlier"})
+          </span>
         </p>
       )}
 
@@ -469,7 +472,8 @@ export default function GuideEditor({
                 <RevisionRow
                   key={rev.id}
                   revision={rev}
-                  isCurrent={previewId === null && rev.id === rows[0]?.id}
+                  isCurrent={isCurrentRevision(rev.id, rows)}
+                  revisions={rows}
                   guideTitle={guide.title}
                   onPreview={() => setPreviewId(rev.id)}
                   onRestore={() => {
