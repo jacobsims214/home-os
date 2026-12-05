@@ -14,6 +14,7 @@ package calendar
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,17 @@ type calendarRoleEnv struct {
 	calFind   handlerFunc
 	agenda    handlerFunc
 	freeTime  handlerFunc
+
+	// dentistDay is local midnight of the day the dentist and the bill's
+	// mirror both fall on. It is computed, not hard-coded: see newCalendarRoleEnv.
+	dentistDay time.Time
+}
+
+// day is the local date offset days from the fixture's dentist day, in the
+// format the calendar tools take. A range of day(-2)..day(2) contains the
+// dentist and the bill mirror.
+func (e calendarRoleEnv) day(offset int) string {
+	return e.dentistDay.AddDate(0, 0, offset).Format("2006-01-02")
 }
 
 // ownerCtx is the seeded owner's context: the write tools are family-only, so
@@ -91,15 +103,34 @@ func newCalendarRoleEnv(t *testing.T) calendarRoleEnv {
 
 	env.family = seedNamedCalendar(t, pool, hh.HouseholdID, "Family", "family")
 	env.bills = seedNamedCalendar(t, pool, hh.HouseholdID, "Bills", "bills")
+
+	// The dentist and the bill's mirror must land in the SAME week, and the
+	// tests below search a fixed range around that week. It used to be the
+	// literal week of 2026-11-18, which was "a date in the future" when this
+	// fixture was written and stopped being one as the clock moved: a monthly
+	// bill's mirror is anchored by billcal.Rule to the CREATED month, so once
+	// today left November the mirror was due in the current month and the
+	// November range the tests searched held the dentist and no bill at all
+	// (the failure main was red on: "the fixture must show the dentist and the
+	// bill's amount"). Compute the day instead, so the fixture is always a
+	// week in the near future and never depends on when it runs.
+	//
+	// due_day is the 18th to keep the month-length clamping out of it, and the
+	// anchor month is whatever today is in, which is what billcal.Rule derives
+	// the mirror's first occurrence from.
+	env.dentistDay = todayIn(env.loc).AddDate(0, 0, 7)
+	dueDay := env.dentistDay.Day()
+	dentistDate := env.dentistDay.Format("2006-01-02")
 	env.dentist = seedEvent(t, pool, env.family, uuid.NewString(),
-		`{"title":"Dentist","start":"2026-11-18T19:00:00Z","end":"2026-11-18T20:00:00Z"}`)
+		fmt.Sprintf(`{"title":"Dentist","start":%q,"end":%q}`,
+			dentistDate+"T19:00:00Z", dentistDate+"T20:00:00Z"))
 
 	// A real bill and its mirror event: bill_create writes both in one
 	// transaction (billcal.Sync), which is what makes the description carry
 	// "Amount: $142.50".
 	billCreate := bindBill(bill.NewBillCreateTool, pool)
 	text, isErr := callTool(t, billCreate, ownerCtx(t, hh), map[string]any{
-		"name": "Electric", "amount": 142.5, "due_day": 18, "category": "Utilities"})
+		"name": "Electric", "amount": 142.5, "due_day": dueDay, "category": "Utilities"})
 	if isErr {
 		t.Fatalf("bill_create: %s", text)
 	}
@@ -198,7 +229,7 @@ func TestEventFindHidesBillMirrorsByRole(t *testing.T) {
 	// fixture that really carries the amount.
 	for _, role := range []string{"owner", "family_manager", "family_member", "viewer"} {
 		ctx := calendarAsRole(t, env.pool, env.hh, role)
-		text, isErr := callTool(t, env.find, ctx, map[string]any{"from": "2026-11-16", "to": "2026-11-22"})
+		text, isErr := callTool(t, env.find, ctx, map[string]any{"from": env.day(-2), "to": env.day(2)})
 		if isErr {
 			t.Fatalf("%s: event_find: %s", role, text)
 		}
@@ -210,7 +241,7 @@ func TestEventFindHidesBillMirrorsByRole(t *testing.T) {
 	t.Run("housesitter", func(t *testing.T) {
 		ctx := calendarAsRole(t, env.pool, env.hh, "housesitter")
 		// event_find by range: the dentist stays, the bill mirror is gone.
-		text, isErr := callTool(t, env.find, ctx, map[string]any{"from": "2026-11-16", "to": "2026-11-22"})
+		text, isErr := callTool(t, env.find, ctx, map[string]any{"from": env.day(-2), "to": env.day(2)})
 		if isErr {
 			t.Fatalf("event_find: %s", text)
 		}
@@ -231,7 +262,7 @@ func TestEventFindHidesBillMirrorsByRole(t *testing.T) {
 			t.Errorf("event_find id=<dentist> for a housesitter = %s", got)
 		}
 		// event_find asking for the Bills calendar by name: nothing.
-		if got, _ := callTool(t, env.find, ctx, map[string]any{"from": "2026-11-16", "to": "2026-11-22", "calendar_id": env.bills}); strings.Contains(got, "Amount:") {
+		if got, _ := callTool(t, env.find, ctx, map[string]any{"from": env.day(-2), "to": env.day(2), "calendar_id": env.bills}); strings.Contains(got, "Amount:") {
 			t.Errorf("event_find calendar_id=<Bills> leaks the amount: %s", got)
 		}
 		// calendar_find: no Bills calendar.
@@ -239,7 +270,7 @@ func TestEventFindHidesBillMirrorsByRole(t *testing.T) {
 			t.Errorf("calendar_find for a housesitter = %s", got)
 		}
 		// agenda_get: no bill mirror among the events.
-		text, isErr = callTool(t, env.agenda, ctx, map[string]any{"from": "2026-11-18", "to": "2026-11-18"})
+		text, isErr = callTool(t, env.agenda, ctx, map[string]any{"from": env.day(0), "to": env.day(0)})
 		if isErr {
 			t.Fatalf("agenda_get: %s", text)
 		}
@@ -279,7 +310,7 @@ func TestCalendarFindFreeTimeHidesBillMirrors(t *testing.T) {
 	ctx := calendarAsRole(t, env.pool, env.hh, "housesitter")
 	// duration_minutes is a JSON number, so float64: the MCP request decoder
 	// never yields an int and getFloat64Arg ignores one.
-	text, isErr := callTool(t, env.freeTime, ctx, map[string]any{"from": "2026-11-18", "to": "2026-11-18", "duration_minutes": 60.0})
+	text, isErr := callTool(t, env.freeTime, ctx, map[string]any{"from": env.day(0), "to": env.day(0), "duration_minutes": 60.0})
 	if isErr {
 		t.Fatalf("calendar_find_free_time: %s", text)
 	}
@@ -296,8 +327,8 @@ func TestCalendarFindFreeTimeHidesBillMirrors(t *testing.T) {
 // row, and all of them must go).
 func TestQueryOccurrencesAsDropsRowsBeforeParsing(t *testing.T) {
 	env := newCalendarRoleEnv(t)
-	from := time.Date(2026, 11, 16, 0, 0, 0, 0, env.loc)
-	to := time.Date(2026, 11, 22, 0, 0, 0, 0, env.loc)
+	from := env.dentistDay.AddDate(0, 0, -2)
+	to := env.dentistDay.AddDate(0, 0, 2)
 
 	for _, tc := range []struct {
 		role    string

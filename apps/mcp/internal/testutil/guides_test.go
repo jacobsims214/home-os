@@ -112,9 +112,20 @@ func TestGuides049_Rules(t *testing.T) {
 	})
 
 	t.Run("property follows the asset", func(t *testing.T) {
-		// The caller's property_id is overridden by the asset's.
+		// 087 (#5608) made a caller's property_id that CONTRADICTS its
+		// asset_id an error (guides_subject_property_conflict, 23514) instead
+		// of silently overwriting it. This test used to assert the old rule
+		// — "the caller's property_id is overridden by the asset's" — so it
+		// encoded pre-087 behaviour and was red on main.
 		lake := insertID(t, pool, `INSERT INTO properties (household_id, name) VALUES ($1, 'Lake house') RETURNING id`, f.household)
-		g := insertID(t, pool, `INSERT INTO guides (household_id, title, asset_id, property_id) VALUES ($1, 'Air filters', $2, $3) RETURNING id`, f.household, asset, lake)
+
+		// The contradiction is refused, and nothing is written.
+		_, err := pool.Exec(ctx, `INSERT INTO guides (household_id, title, asset_id, property_id) VALUES ($1, 'Air filters', $2, $3)`, f.household, asset, lake)
+		wantSQLState(t, err, sqlstateCheckViolation)
+
+		// Passing NULL means "not presented", so the property is DERIVED from
+		// the asset, as before.
+		g := insertID(t, pool, `INSERT INTO guides (household_id, title, asset_id) VALUES ($1, 'Air filters', $2) RETURNING id`, f.household, asset)
 		var prop uuid.UUID
 		mustScan(t, pool.QueryRow(ctx, `SELECT property_id FROM guides WHERE id = $1`, g), &prop)
 		if prop != f.property {

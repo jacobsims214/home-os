@@ -17,6 +17,12 @@ import (
 // *_delete tools to consume, one per measured call.
 const benchDisposablePrefix = "Disposable"
 
+// kbDocPath is the knowledge-base doc the benchmark reads and rewrites. It is
+// seeded by seedBusyFamily so kb_get, kb_list and kb_search have something to
+// find, and kb_write rewrites it on every call (one path, so the run does not
+// grow the doc table).
+const kbDocPath = "how-to/pets/vet-after-hours"
+
 var placeholderRE = regexp.MustCompile(`\$(\d+)`)
 
 // seedBusyFamily fills household hh (owned by user owner) with a year of a
@@ -237,6 +243,18 @@ func seedBusyFamily(t testing.TB, pool *pgxpool.Pool, hh, owner uuid.UUID, dispo
 		   FROM generate_series(-60, 30) g`,
 		`INSERT INTO guides (household_id, title, summary, body, tags)
 		 SELECT $1, 'How to ' || g, 'Guide ' || g, repeat('Step. ', 20), ARRAY['howto'] FROM generate_series(1, 20) g`,
+
+		// The knowledge base (#5502): one doc the benchmark's kb_get, kb_list
+		// and kb_search cases act on. kb_write rewrites this same path, so it
+		// is a real upsert and the doc table does not grow per measured call.
+		// The body carries every word the kb_search case's query keeps after
+		// stop-word removal (dog, sick, night): the bench config sets no
+		// TYPESENSE_*, so kb_search answers from the word fallback, which ANDs
+		// its words and fails the call when none of them match.
+		`INSERT INTO kb_docs (household_id, path, title, body, tags)
+		 VALUES ($1, '` + kbDocPath + `', 'Vet: what to do after hours',
+		         'When the dog is sick at night, call the emergency vet on 555-0100. They answer all night.',
+		         ARRAY['pets', 'vets'])`,
 
 		// Activity log.
 		`INSERT INTO activity_log (household_id, entity_type, entity_id, action, summary, created_at)
