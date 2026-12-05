@@ -78,6 +78,56 @@ test("formatDay and shortDay never go through a Date for a day string", () => {
   assert.equal(shortDay(null), "");
 });
 
+// #6067: this is what actually broke. `shortDay` used to read the day with
+// getDate(), i.e. in the PROCESS's zone, so the same row said "Nov 12" on a
+// laptop in New York and "Nov 13" on a CI runner in UTC. The suite never ran in
+// CI (Node 20 could not load the hook), so the defect sat behind a red job.
+// These assertions pin the property that matters — the answer does not depend
+// on where it runs — by checking a timestamp whose UTC day is NOT its own day,
+// and by running a child process pinned to another zone.
+test("shortDay answers the day written in the timestamp, whatever zone the process is in (#6067)", () => {
+  // 04:30Z on Nov 13 is Nov 12 for the person who saved it. Both halves matter:
+  // a zone-reading implementation gets exactly one of them right.
+  assert.equal(shortDay("2026-11-12T23:30:00-05:00"), "Nov 12", "the offset's day, not UTC's");
+  assert.equal(shortDay("2026-11-13T00:30:00+09:00"), "Nov 13", "a Tokyo evening is still Nov 13");
+  // The shapes a real FileRecord carries: an instant with Z, one with a
+  // fraction, one with an offset, and a bare date column.
+  assert.equal(shortDay("2026-11-12T09:00:00Z"), "Nov 12");
+  assert.equal(shortDay("2026-11-12T09:00:00.512Z"), "Nov 12");
+  assert.equal(shortDay("2026-11-12T23:59:59-11:00"), "Nov 12", "the far-west day is the day written");
+  assert.equal(shortDay("2026-11-12"), "Nov 12");
+  // A local-zone implementation turns "2026-12-31T23:30:00-05:00" into Jan 1.
+  assert.equal(shortDay("2026-12-31T23:30:00-05:00"), "Dec 31", "never rolls into the next year");
+  // Not a day we can state: no plausible date, no output (never a guess).
+  for (const bad of ["", null, undefined, "not a date", "2026-13-01", "2026-11-40"]) {
+    assert.equal(shortDay(bad), "", String(bad));
+  }
+});
+
+test("shortDay is zone-independent in a process pinned to UTC and to Kiritimati (UTC+14)", async () => {
+  // The same assertion in two opposing zones, run in child processes, because
+  // TZ is read once at startup. Kiritimati is UTC+14: the extreme that turns
+  // every evening-in-the-Americas instant into the next calendar day locally.
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const run = promisify(execFile);
+  const script =
+    'import("./lib/documents/model.ts").then((m) => console.log(m.shortDay("2026-11-12T23:30:00-05:00")))';
+  const zoneAnswer = async (TZ) =>
+    (await run(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: new URL("../..", import.meta.url).pathname,
+      env: { ...process.env, TZ },
+      encoding: "utf8",
+    })).stdout.trim();
+  // Started together: three separate node startups in serial cost ~17 s, and a
+  // unit suite that slow gets deleted rather than fixed.
+  assert.deepEqual(
+    await Promise.all(["UTC", "Pacific/Kiritimati", "America/New_York"].map(zoneAnswer)),
+    ["Nov 12", "Nov 12", "Nov 12"],
+    "one answer in every zone",
+  );
+});
+
 test("todayString reads the day in the zone it is given (#5316)", () => {
   assert.equal(todayString(new Date(2026, 10, 18, 0, 5)), "2026-11-18");
   assert.equal(todayString(new Date(2026, 0, 3, 23, 55)), "2026-01-03");

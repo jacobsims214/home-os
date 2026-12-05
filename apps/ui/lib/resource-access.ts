@@ -169,6 +169,27 @@ export function canSeeSecrets(role: string | null | undefined): boolean {
   return isRole(role) && FAMILY.includes(role);
 }
 
+/** Whether a role may read guides (ResGuides read: family + viewer + housesitter). */
+export function canSeeGuides(role: string | null | undefined): boolean {
+  if (role == null || role === "") return true;
+  return isRole(role) && SITTERS.includes(role);
+}
+
+/**
+ * Whether a role may reach the family reference (#5503) in the app.
+ *
+ * ResKB's read grant is rolesEveryone (roles.go:275), so every role — a vendor
+ * included — may read a doc BY API. The surface is narrower: the reference
+ * index is the second half of the Guides section (/dashboard/guides/reference,
+ * nav-config's `guides` entry), whose grant is ResGuides = rolesSitter. A
+ * vendor has no nav entry and no page to land on, so drawing a Reference
+ * heading for them would list rows that open a 403 — the same rule as every
+ * other group (#4696): a group the role cannot reach does not exist.
+ */
+export function canSeeReference(role: string | null | undefined): boolean {
+  return canSeeGuides(role);
+}
+
 /**
  * Whether a role may read the family activity feed (#4577).
  *

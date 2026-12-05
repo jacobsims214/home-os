@@ -424,7 +424,9 @@ function ScheduleEditor({ schedule, names, onDone }: EditorProps) {
 
 export default function MaintenanceSchedulesPage() {
   const role = useNavRole();
-  const canEdit = FAMILY.includes(role);
+  // role is null while the household is still loading; fail closed, as the
+  // task detail page does (#6067: the build had never run past the import).
+  const canEdit = role !== null && FAMILY.includes(role);
 
   const schedules = useQuery({
     queryKey: [...maintenanceKeys.all, "schedules"],

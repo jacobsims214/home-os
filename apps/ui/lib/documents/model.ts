@@ -414,14 +414,28 @@ export function formatSize(bytes: number | null | undefined): string {
   return `${i === 0 ? value : value.toFixed(1)} ${units[i]}`;
 }
 
-/** "Nov 12" for a created_at timestamp or a document date; "" when unset. */
+/**
+ * "Nov 12" for a created_at timestamp or a document date; "" when unset.
+ *
+ * The day is read AS WRITTEN, never through a local-zone accessor (#6067).
+ * `new Date(value)` followed by `getDate()` reads the calendar day in whatever
+ * zone the process runs in — so `"2026-11-12T23:30:00-05:00"` (04:30Z) printed
+ * "Nov 13" on a runner set to UTC and "Nov 12" on a laptop in New York. The
+ * row's "Nov 12 · by Amber" line is user-facing, so that is a wrong date on a
+ * document, not a test artifact; it went unnoticed only because CI could not
+ * run this suite at all. A stored instant's own offset is the day its author
+ * meant, and it is the same answer in every zone.
+ */
 export function shortDay(value: string | null | undefined): string {
   if (!value) return "";
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (day) return `${MONTHS[Number(day[2]) - 1]} ${Number(day[3])}`;
-  const t = new Date(value);
-  if (Number.isNaN(t.getTime())) return "";
-  return `${MONTHS[t.getMonth()]} ${t.getDate()}`;
+  // YYYY-MM-DD on its own, or the date half of an ISO-8601 timestamp with any
+  // offset / Z / fraction. Anything else is not a day we can state.
+  const day = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/.exec(value.trim());
+  if (!day) return "";
+  const m = Number(day[2]);
+  const d = Number(day[3]);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return "";
+  return `${MONTHS[m - 1]} ${d}`;
 }
 
 /** "by Amber Sims" / "" — never a fabricated name. */

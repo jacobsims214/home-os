@@ -384,6 +384,8 @@ const NOT_A_SECTION = [
   // ── A section's own sub-view, under the section that owns it ─────────
   ["/dashboard/guides/reference", "the family KB index: the second half of Guides, one shared section by #5503's decision", { file: "components/kb/LibrarySwitch.tsx", contains: "/dashboard/guides/reference" }],
   ["/dashboard/guides/reference/[...path]", "one KB doc; reached from the reference index", { file: "components/kb/ReferenceList.tsx", contains: "/dashboard/guides/reference/${doc.path}" }],
+  ["/dashboard/maintenance/[id]", "one maintenance task; a detail page, opened from the board and the schedule's task list", { file: "components/maintenance/MaintenanceKanban.tsx", contains: "/dashboard/maintenance/${task.id}" }],
+  ["/dashboard/maintenance/schedules", "the recurring upkeep list: a sub-view of Maintenance, one tap on from its board", { file: "app/(dashboard)/dashboard/maintenance/page.tsx", contains: "/dashboard/maintenance/schedules" }],
   ["/dashboard/meals/grocery", "the grocery preview; a sub-view of Meals", { file: "app/(dashboard)/dashboard/page.tsx", contains: "/dashboard/meals/grocery" }],
   ["/dashboard/recipes", "the recipe box: a sub-view of Meals, owned by it through `matches`", { file: "app/(dashboard)/dashboard/meals/page.tsx", contains: "/dashboard/recipes" }],
   ["/dashboard/recipes/[id]", "one recipe; a sub-view of Meals, not a section", { file: "app/(dashboard)/dashboard/recipes/page.tsx", contains: "/dashboard/recipes/" }],
