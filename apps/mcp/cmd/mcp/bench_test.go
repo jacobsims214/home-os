@@ -7,7 +7,8 @@ package main
 // membership lookup, the stateless Streamable HTTP transport) against a
 // household seeded with a year of a busy family's data, next to three equally
 // busy neighbour households, and reports p50/p95 per tool. It fails when a
-// tool's p95 exceeds the budget.
+// tool's p95 exceeds the budget in a way that reproduces (see benchPass and
+// newBenchPass).
 //
 // It also reports the tools/list payload with and without outputSchema, and
 // traces every SQL statement each tool runs: per-tool query counts, and
@@ -20,8 +21,9 @@ package main
 //	make -C apps/mcp bench
 //
 // Knobs: BENCH_N calls per tool (default 50), BENCH_P95_MS budget (default
-// 100), BENCH_EXPLAIN_MS explain statements slower than this (default 2),
-// BENCH_REPORT write the markdown report to this path.
+// 100), BENCH_RETRIES confirmation passes after an over-budget pass (default
+// 1, 0 disables them), BENCH_EXPLAIN_MS explain statements slower than this
+// (default 2), BENCH_REPORT write the markdown report to this path.
 
 import (
 	"bytes"
@@ -58,6 +60,15 @@ const benchWarmup = 2
 
 func envInt(name string, def int) int {
 	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
+// envIntMin is envInt for a knob where 0 is a meaningful value (BENCH_RETRIES
+// turns the confirmation pass off).
+func envIntMin(name string, def, lo int) int {
+	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v >= lo {
 		return v
 	}
 	return def
@@ -142,6 +153,13 @@ func benchCases(f benchFixtures, today time.Time) []benchCase {
 		{"guide_get", static(map[string]any{"guide_id": f.Guide})},
 		{"guide_update", func(i int) map[string]any {
 			return map[string]any{"guide_id": f.Guide, "body": fmt.Sprintf("Step. Revision %d.", i), "change_note": "bench"}
+		}},
+		{"kb_get", static(map[string]any{"path": "how-to/bench-vet"})},
+		{"kb_list", static(map[string]any{})},
+		{"kb_search", static(map[string]any{"query": "what do we do if the furnace stops working in winter"})},
+		{"kb_write", func(i int) map[string]any {
+			return map[string]any{"path": fmt.Sprintf("how-to/bench-%d", i), "title": fmt.Sprintf("Bench doc %d", i),
+				"body": "Call the bench plumber. " + strconv.Itoa(i), "tags": []any{"bench"}}
 		}},
 		{"list_add_items", func(i int) map[string]any {
 			return map[string]any{"list_id": "grocery", "items": []any{map[string]any{"text": fmt.Sprintf("Bench item %d", i)}, "milk"}}
@@ -263,8 +281,12 @@ func TestMCPLatency(t *testing.T) {
 	}
 	n := envInt("BENCH_N", 50)
 	budget := time.Duration(envInt("BENCH_P95_MS", 100)) * time.Millisecond
+	retries := envIntMin("BENCH_RETRIES", 1, 0)
 	explainOver := time.Duration(envInt("BENCH_EXPLAIN_MS", 2)) * time.Millisecond
-	calls := 1 + benchWarmup + n // global warm-up pass, per-tool warm-up, timed
+	// Every pass makes benchWarmup untimed calls per tool before its n timed
+	// ones, and each write tool consumes one seeded row per call, so the seed
+	// has to cover the worst case: an initial pass plus every confirmation.
+	calls := 1 + (retries+1)*(benchWarmup+n)
 
 	// Seed: the measured household plus three equally busy neighbours, so
 	// household_id filters are as selective as in a shared instance.
@@ -330,7 +352,7 @@ func TestMCPLatency(t *testing.T) {
 	}, &initRes)
 
 	report := &strings.Builder{}
-	fmt.Fprintf(report, "# MCP latency benchmark\n\n%s, %d timed calls per tool after a warm-up pass and %d warm-up calls each, budget p95 < %v.\n\nMeasured household: %s, plus 3 neighbour households of the same size.\n\n",
+	fmt.Fprintf(report, "# MCP latency benchmark\n\n%s, %d timed calls per tool after a warm-up pass and %d warm-up calls each, absolute budget p95 < %v (see the budget line below for the full rule).\n\nMeasured household: %s, plus 3 neighbour households of the same size.\n\n",
 		time.Now().Format("2006-01-02"), n, benchWarmup, budget, counts)
 
 	toolsListReport(t, c, report)
@@ -350,11 +372,6 @@ func TestMCPLatency(t *testing.T) {
 		t.Fatalf("benchmark covers %v, want exactly wantTools %v", names, wantTools)
 	}
 
-	type row struct {
-		tool               string
-		p50, p95, max      time.Duration
-		textBytes, queries int
-	}
 	// One untimed pass over every tool first, so the pool's connections,
 	// prepared statements and Postgres caches are warm before any tool is
 	// timed (otherwise whichever tool runs first pays for it). Each tool then
@@ -364,43 +381,61 @@ func TestMCPLatency(t *testing.T) {
 		c.callTool(bc.tool, bc.args(0))
 	}
 	checkReveal(t, c, fx.Credential, secretLen)
-	var rows []row
-	for _, bc := range cases {
-		var took []time.Duration
-		var textBytes int
-		tr.queries.Store(0)
-		for i := 1; i < calls; i++ {
-			measured := i > benchWarmup
-			if measured {
-				tr.setTool(bc.tool)
-			}
-			start := time.Now()
-			text := c.callTool(bc.tool, bc.args(i))
-			d := time.Since(start)
-			tr.setTool("")
-			if measured {
-				took = append(took, d)
-				textBytes = len(text)
-			}
+
+	passes := []benchPass{runBenchPass(t, c, cases, n, 0, tr, budget)}
+	// A pass with tools over budget is measured again, and the verdict comes
+	// from the last pass: a spike that does not reproduce on the next pass of
+	// the same tools against the same data was the host, not the tool.
+	for len(passes[len(passes)-1].over) > 0 && len(passes) <= retries {
+		passes = append(passes, runBenchPass(t, c, cases, n, len(passes)*(n+benchWarmup), tr, budget))
+	}
+	final := passes[len(passes)-1]
+	rows := final.rows
+
+	// Tools that were over budget in an earlier pass and are inside it in the
+	// deciding pass: reported, not failed.
+	flaky := map[string]bool{}
+	for _, p := range passes[:len(passes)-1] {
+		for _, name := range p.over {
+			flaky[name] = true
 		}
-		sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
-		rows = append(rows, row{
-			tool: bc.tool, p50: percentile(took, 50), p95: percentile(took, 95), max: took[len(took)-1],
-			textBytes: textBytes, queries: int(tr.queries.Load()) / n,
-		})
+	}
+	for _, name := range final.over {
+		delete(flaky, name)
 	}
 
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].p95 > rows[j].p95 })
 	fmt.Fprintf(report, "## Per tool (slowest p95 first)\n\nAll times are full HTTP round trips including token verification and the membership lookup. text = bytes of content[0].text the model reads (~4 bytes/token); queries = SQL statements per call, auth included.\n\n")
-	fmt.Fprintf(report, "| tool | p50 | p95 | max | text bytes | ~tokens | queries |\n|---|---:|---:|---:|---:|---:|---:|\n")
-	var over []string
+	if len(passes) == 1 {
+		fmt.Fprintf(report, "Budget: p95 < %v, or under %d× the pass's median p50 of %s when the host is contended (%v this pass).\n\n",
+			budget, benchContentionFactor, ms(final.medianP50), final.floor)
+	} else {
+		fmt.Fprintf(report, "Budget: p95 < %v, or under %d× the pass's median p50 when the host is contended. This run took %d passes and the verdict is the last one: %v (median p50 %s). The first pass is kept below because a spike that does not reproduce is the host, not the tool.\n\n",
+			budget, benchContentionFactor, len(passes), final.floor, ms(final.medianP50))
+	}
+	if len(passes) == 1 {
+		fmt.Fprintf(report, "| tool | p50 | p95 | max | text bytes | ~tokens | queries |\n|---|---:|---:|---:|---:|---:|---:|\n")
+	} else {
+		fmt.Fprintf(report, "| tool | p50 | p95 | p95 (first pass) | max | text bytes | ~tokens | queries |\n|---|---:|---:|---:|---:|---:|---:|---:|\n")
+	}
+	first := map[string]time.Duration{}
+	if len(passes) > 1 {
+		for _, r := range passes[0].rows {
+			first[r.tool] = r.p95
+		}
+	}
 	for _, r := range rows {
 		mark := ""
-		if r.p95 > budget {
+		if slices.Contains(final.over, r.tool) {
 			mark = " **over budget**"
-			over = append(over, fmt.Sprintf("%s p95 %v", r.tool, r.p95))
+		} else if flaky[r.tool] {
+			mark = " _spiked once, not reproduced_"
 		}
-		fmt.Fprintf(report, "| %s%s | %s | %s | %s | %d | %d | %d |\n", r.tool, mark, ms(r.p50), ms(r.p95), ms(r.max), r.textBytes, r.textBytes/4, r.queries)
+		if len(passes) == 1 {
+			fmt.Fprintf(report, "| %s%s | %s | %s | %s | %d | %d | %d |\n", r.tool, mark, ms(r.p50), ms(r.p95), ms(r.max), r.textBytes, r.textBytes/4, r.queries)
+		} else {
+			fmt.Fprintf(report, "| %s%s | %s | %s | %s | %s | %d | %d | %d |\n", r.tool, mark, ms(r.p50), ms(r.p95), ms(first[r.tool]), ms(r.max), r.textBytes, r.textBytes/4, r.queries)
+		}
 	}
 
 	explainReport(t, pool, tr, explainOver, report)
@@ -414,7 +449,7 @@ func TestMCPLatency(t *testing.T) {
 			t.Logf("report written to %s", path)
 		}
 	}
-	if len(over) > 0 {
+	if len(final.over) > 0 {
 		// List every tool's p95 too (slowest first), so a CI failure shows
 		// whether one tool regressed or the whole run was slow (a loaded
 		// runner) without opening the report.
@@ -422,9 +457,99 @@ func TestMCPLatency(t *testing.T) {
 		for i, r := range rows {
 			all[i] = fmt.Sprintf("%s %s", r.tool, ms(r.p95))
 		}
-		t.Errorf("tools over the %v p95 budget: %s\np95 per tool (slowest first): %s",
-			budget, strings.Join(over, ", "), strings.Join(all, ", "))
+		firstPass := ""
+		if len(passes) > 1 {
+			firstPass = fmt.Sprintf("\nfirst pass was over budget on: %s", strings.Join(passes[0].over, ", "))
+		}
+		t.Errorf("tools over the %v p95 budget (%v on this pass) in %d consecutive passes: %s%s\np95 per tool (slowest first): %s",
+			budget, final.floor, len(passes), strings.Join(final.over, ", "), firstPass, strings.Join(all, ", "))
 	}
+}
+
+// benchContentionFactor is how many times the pass's median p50 a tool's p95
+// may reach before it counts as over budget.
+//
+// The number is set from the two regimes this bench actually meets. On a quiet
+// machine every tool's p50 is 1-6 ms (testing/mcp-latency-benchmark.md), so
+// the median is about 3 ms, 10× it is about 30 ms, and the absolute 100 ms
+// budget decides every verdict exactly as it did before. Under the contention
+// that produced the false reds (#4713: p95 spikes of 100-250 ms on random
+// tools, while every list_* tool stayed in budget) the median p50 is tens of
+// ms and a p95 spike that moved with it is the host, not the tool. A single
+// genuinely slow tool moves neither: its own p95 rises, the median of
+// everyone else's p50 does not, so it is still caught.
+const benchContentionFactor = 10
+
+// benchPass is one full timing pass over every tool.
+type benchPass struct {
+	rows []benchRow
+	// medianP50 is the typical tool's median latency in this pass: the
+	// pass's own measurement of how fast the host was.
+	medianP50 time.Duration
+	// floor is the p95 a tool had to stay under: the absolute budget, or
+	// benchContentionFactor × medianP50 when the host was busy enough that
+	// the absolute number no longer measures the tool.
+	floor time.Duration
+	// over lists the tools whose p95 exceeded floor, in rows order.
+	over []string
+}
+
+type benchRow struct {
+	tool               string
+	p50, p95, max      time.Duration
+	textBytes, queries int
+}
+
+// runBenchPass times every tool n times and returns the pass. base is the
+// argument index to start at, so a second pass does not consume the same
+// disposable rows as the first.
+func runBenchPass(t *testing.T, c *benchClient, cases []benchCase, n, base int, tr *queryTracer, budget time.Duration) benchPass {
+	t.Helper()
+	var rows []benchRow
+	for _, bc := range cases {
+		var took []time.Duration
+		var textBytes int
+		tr.queries.Store(0)
+		for i := base + 1; i <= base+benchWarmup+n; i++ {
+			measured := i > base+benchWarmup
+			if measured {
+				tr.setTool(bc.tool)
+			}
+			start := time.Now()
+			text := c.callTool(bc.tool, bc.args(i))
+			d := time.Since(start)
+			tr.setTool("")
+			if measured {
+				took = append(took, d)
+				textBytes = len(text)
+			}
+		}
+		sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+		rows = append(rows, benchRow{
+			tool: bc.tool, p50: percentile(took, 50), p95: percentile(took, 95), max: took[len(took)-1],
+			textBytes: textBytes, queries: int(tr.queries.Load()) / n,
+		})
+	}
+
+	p50s := make([]time.Duration, len(rows))
+	for i, r := range rows {
+		p50s[i] = r.p50
+	}
+	sort.Slice(p50s, func(i, j int) bool { return p50s[i] < p50s[j] })
+	return newBenchPass(rows, percentile(p50s, 50), budget)
+}
+
+// newBenchPass decides which tools in rows are over budget, given how fast the
+// host was (medianP50, the median of every tool's p50 in this pass).
+func newBenchPass(rows []benchRow, medianP50, budget time.Duration) benchPass {
+	p := benchPass{rows: rows, medianP50: medianP50}
+	p.floor = max(budget, benchContentionFactor*medianP50)
+	for _, r := range rows {
+		if r.p95 > p.floor {
+			p.over = append(p.over, r.tool)
+		}
+	}
+	return p
 }
 
 func percentile(sorted []time.Duration, p int) time.Duration {
@@ -786,5 +911,85 @@ func checkReveal(t *testing.T, c *benchClient, id string, wantLen int) {
 	pw, _ := env.Data.Value["password"].(string)
 	if len(pw) != wantLen {
 		t.Fatalf("credential_reveal returned a password of length %d, want %d", len(pw), wantLen)
+	}
+}
+
+// TestBenchBudgetRule pins the rule that decides whether a tool is over
+// budget, because the two regimes it has to separate are the whole point of
+// the ticket (#6069): a contended host moves every tool's p50 and p95
+// together, while a slow tool moves only its own p95.
+func TestBenchBudgetRule(t *testing.T) {
+	const budget = 100 * time.Millisecond
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	rows := func(pairs ...any) []benchRow {
+		var out []benchRow
+		for i := 0; i < len(pairs); i += 2 {
+			out = append(out, benchRow{tool: pairs[i].(string), p50: pairs[i+1].([]time.Duration)[0], p95: pairs[i+1].([]time.Duration)[1]})
+		}
+		return out
+	}
+	at := func(p50, p95 time.Duration) []time.Duration { return []time.Duration{p50, p95} }
+
+	tests := []struct {
+		name      string
+		rows      []benchRow
+		medianP50 time.Duration
+		wantOver  []string
+		wantFloor time.Duration
+	}{
+		{
+			name: "quiet host: the absolute budget decides, exactly as before",
+			// The real baseline: every tool p50 1-6 ms, slowest p95 23 ms.
+			rows:      rows("search_all", at(ms(12), ms(23)), "agenda_get", at(ms(4), ms(9)), "asset_create", at(ms(3), ms(6))),
+			medianP50: ms(4),
+			wantOver:  nil,
+			wantFloor: budget,
+		},
+		{
+			name:      "quiet host, a tool really regressed: caught by the absolute budget",
+			rows:      rows("search_all", at(ms(300), ms(600)), "agenda_get", at(ms(4), ms(9)), "asset_create", at(ms(3), ms(6))),
+			medianP50: ms(4),
+			wantOver:  []string{"search_all"},
+			wantFloor: budget,
+		},
+		{
+			// The #4713 false red: host load ~35, every tool's p50 up, one
+			// random tool's p95 past 100 ms, every list_* tool still fine.
+			name:      "contended host: the floor follows the host, so a spike is not a failure",
+			rows:      rows("search_all", at(ms(45), ms(180)), "list_get", at(ms(38), ms(88)), "asset_create", at(ms(40), ms(95))),
+			medianP50: ms(40),
+			wantOver:  nil,
+			wantFloor: ms(400),
+		},
+		{
+			// Same contention, but one tool is 4x its peers: the median of
+			// everyone else's p50 does not move, so it is still over.
+			name:      "contended host, one genuinely slow tool: still caught",
+			rows:      rows("search_all", at(ms(180), ms(700)), "list_get", at(ms(38), ms(88)), "asset_create", at(ms(40), ms(95))),
+			medianP50: ms(40),
+			wantOver:  []string{"search_all"},
+			wantFloor: ms(400),
+		},
+		{
+			// p50s well under budget but one p95 just past 100 ms with a
+			// 1 ms median: nothing about the host explains it, so the
+			// absolute budget still decides.
+			name:      "tiny median: the floor never falls below the budget",
+			rows:      rows("search_all", at(ms(20), ms(130)), "agenda_get", at(ms(1), ms(2)), "asset_create", at(ms(1), ms(2))),
+			medianP50: ms(1),
+			wantOver:  []string{"search_all"},
+			wantFloor: budget,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := newBenchPass(tt.rows, tt.medianP50, budget)
+			if got.floor != tt.wantFloor {
+				t.Errorf("floor = %v, want %v", got.floor, tt.wantFloor)
+			}
+			if !slices.Equal(got.over, tt.wantOver) {
+				t.Errorf("over = %v, want %v", got.over, tt.wantOver)
+			}
+		})
 	}
 }

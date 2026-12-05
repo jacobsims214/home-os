@@ -320,6 +320,20 @@ jobs:
   # own job so it does not compete with other tests for the runner's CPU. On a
   # failure the test error lists p95 for every tool; the full report goes to
   # the job summary either way.
+  #
+  # The one other thing sharing this runner is other tenants of the same
+  # hypervisor, and that is what made this job red on green code (#6069): a
+  # p95 spike of 150-250 ms on a random non-list tool while every other tool,
+  # list_* included, stayed in budget. So the budget is "p95 < 100 ms, or
+  # under 10x this pass's median p50", and a pass that fails is measured
+  # again once (BENCH_RETRIES) with the last pass deciding — a spike that does
+  # not reproduce against the same tools and data was the host. A real
+  # regression reproduces or moves its own p95 without the median, so it
+  # still fails. Both passes are in the report.
+  #
+  # job timeout 25 min covers three passes at BENCH_N=50 (~90 s each here)
+  # plus seeding (~50 s); if a run ever needs more, the timeout is the honest
+  # place to say so, not a threshold bump.
   mcp-bench:
     runs-on: ubuntu-latest
     timeout-minutes: 25
