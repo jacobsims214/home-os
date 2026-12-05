@@ -173,6 +173,11 @@ var expectedAccess = map[string][]string{
 	"PUT /api/v1/bills/{id}":    family,
 	"DELETE /api/v1/bills/{id}": family,
 
+	// A bill's payment history (090) is the bill's own money: read as the bill
+	// is read, removed as the bill is removed.
+	"GET /api/v1/bills/{id}/payments":                readers,
+	"DELETE /api/v1/bills/{id}/payments/{paymentId}": family,
+
 	"GET /api/v1/search": everyone, // #4717: every role, filtered per hit by the handler
 
 	// The knowledge base (#5502): every role reads it, a housesitter included

@@ -142,6 +142,11 @@ var routeRules = map[string]RouteRule{
 	"GET /api/v1/bills/{id}":    rr(auth.ResBills, auth.ActRead),
 	"PUT /api/v1/bills/{id}":    rr(auth.ResBills, auth.ActWrite),
 	"DELETE /api/v1/bills/{id}": rr(auth.ResBills, auth.ActWrite),
+	// A bill's payment history (090) reads and deletes as the bill itself does:
+	// the same resource, the same act. Recording a payment is not a REST route
+	// (the MCP bill_pay writes the ledger and the cache together).
+	"GET /api/v1/bills/{id}/payments":                rr(auth.ResBills, auth.ActRead),
+	"DELETE /api/v1/bills/{id}/payments/{paymentId}": rr(auth.ResBills, auth.ActWrite),
 
 	// Search: the handler drops results the role may not see.
 	"GET /api/v1/search": rr(auth.ResSearch, auth.ActRead),

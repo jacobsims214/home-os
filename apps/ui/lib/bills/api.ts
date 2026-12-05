@@ -46,6 +46,7 @@ export const billsPageKeys = {
   bill: (id: string) => [...billsPageKeys.all, "bill", id] as const,
   dueSoon: () => [...billsPageKeys.all, "due-soon"] as const,
   subjects: () => [...billsPageKeys.all, "subjects"] as const,
+  payments: (id: string) => [...billsPageKeys.all, "payments", id] as const,
 };
 
 /**
@@ -219,6 +220,61 @@ export function useDeleteBill() {
   return useMutation({
     mutationFn: (id: string) => apiFetch<void>(`/api/v1/bills/${id}`, { method: "DELETE" }),
     onSuccess: () => invalidateBills(qc),
+  });
+}
+
+/** One row of GET /api/v1/bills/{id}/payments — the bill_payments ledger (090). */
+export interface BillPayment {
+  id: string;
+  /**
+   * What was actually paid, a decimal string ("142.50"), NOT the bill's amount.
+   * null means the payment happened and nobody recorded how much — never 0.
+   */
+  amount: string | null;
+  /** When the money moved (YYYY-MM-DD). */
+  paid_on: string;
+  /** The due cycle this payment settles; null for a bill with no usable schedule. */
+  paid_for_due_date: string | null;
+  method?: string | null;
+  note?: string | null;
+  /**
+   * TRUE for a row migration 090 rebuilt from bills.paid_date: inferred, not
+   * observed. The list labels it rather than letting it read as a record.
+   */
+  is_reconstructed: boolean;
+  created_at: string;
+}
+
+/**
+ * GET /api/v1/bills/{id}/payments — the bill's whole payment history, newest
+ * first. One row per payment, so two payments in one cycle are two rows (the
+ * two dates bills.paid_date could never hold).
+ */
+export function useBillPayments(billId: string | null | undefined, enabled = true) {
+  return useQuery({
+    queryKey: billsPageKeys.payments(billId ?? ""),
+    queryFn: () => apiFetch<{ data: BillPayment[] }>(`/api/v1/bills/${billId}/payments`),
+    enabled: !!billId && enabled,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+/**
+ * DELETE /api/v1/bills/{id}/payments/{paymentId} — remove a payment recorded
+ * by mistake.
+ *
+ * The API removes the ledger row ONLY: bills.paid_date is the derived cache
+ * every other reader uses, and it is not this write's to move. So the bill's
+ * "last payment" line can still show what an earlier payment left there, and
+ * the history panel says so instead of implying the bill was un-paid.
+ */
+export function useDeleteBillPayment(billId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (paymentId: string) =>
+      apiFetch<void>(`/api/v1/bills/${billId}/payments/${paymentId}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: billsPageKeys.payments(billId) }),
   });
 }
 

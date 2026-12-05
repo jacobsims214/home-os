@@ -78,7 +78,13 @@ const DUE_SOON = {
 /** Answers the reads every bills page makes, as `role`, with the payloads above. */
 async function stubBillsApi(
   page: Page,
-  opts: { role?: string; bills?: unknown[]; dueSoon?: unknown; onPut?: (body: Record<string, unknown>) => void } = {},
+  opts: {
+    role?: string;
+    bills?: unknown[];
+    dueSoon?: unknown;
+    payments?: unknown[];
+    onPut?: (body: Record<string, unknown>) => void;
+  } = {},
 ) {
   const role = opts.role ?? "owner";
   const writes: { method: string; url: string; body: unknown }[] = [];
@@ -105,6 +111,19 @@ async function stubBillsApi(
       return route.fulfill({ json: { data: { ...(bill ?? {}), ...(opts as { echoPaid?: boolean }).echoPaid ? body : {} } } });
     }
     return route.fulfill({ json: { data: bill ?? BILLS[0] } });
+  });
+  // The payment ledger (090, GET/DELETE /bills/{id}/payments). Registered
+  // AFTER the bill route above, which Playwright matches last-registered-first,
+  // so /bills/<id>/payments is answered here rather than read as a bill id.
+  // opts.payments is undefined → no payments recorded, which is the state every
+  // bill in the fixtures is in.
+  await page.route("**/bff/bills/*/payments*", async (route) => {
+    const req = route.request();
+    if (req.method() === "DELETE") {
+      writes.push({ method: "DELETE", url: req.url(), body: null });
+      return route.fulfill({ status: 204, body: "" });
+    }
+    return route.fulfill({ json: { data: opts.payments ?? [] } });
   });
   // The "For" names and the Resources tabs: empty is enough here.
   await page.route("**/bff/properties**", (route) => route.fulfill({ json: { data: [] } }));
