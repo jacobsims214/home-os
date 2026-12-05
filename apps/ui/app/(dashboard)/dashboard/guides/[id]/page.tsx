@@ -31,6 +31,11 @@
  * family roles only (#5309), so the Edit button is drawn only for them and the
  * API refuses the rest anyway.
  *
+ * Delete (HOME-OS-6042) is the header's destructive action, behind a confirm:
+ * DELETE /api/v1/guides/{id} cascades the guide's revisions (migration 049
+ * re-homes its notes, files, secrets, lists and links), so there is no undo
+ * and the dialog says so. It is drawn for writers only, like Edit.
+ *
  * Authoring (#5309) lives here rather than at a separate /edit route: the
  * person who opens a guide to fix a step wants the step in front of them, not
  * a form that reloads the same body into a different page. The editor is
@@ -42,13 +47,22 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, Skeleton } from "@mantine/core";
-import { IconAlertTriangle, IconArrowLeft, IconBook, IconCheck, IconPencil } from "@tabler/icons-react";
+import { notifications } from "@mantine/notifications";
+import {
+  IconAlertTriangle,
+  IconArrowLeft,
+  IconBook,
+  IconCheck,
+  IconPencil,
+  IconTrash,
+} from "@tabler/icons-react";
 import { apiFetch } from "@/lib/api";
 import { guideKeys } from "@/lib/query-keys";
 import { GuideStepBody } from "@/components/guides/GuideBody";
 import GuideEditor from "@/components/guides/GuideEditor";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import {
   formatGuideDate,
@@ -191,12 +205,14 @@ export default function GuidePage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
   const role = useNavRole();
   const canWrite = role == null || WRITER_ROLES.has(role);
   const wantsEdit = searchParams?.get("edit") === "1";
   const wantsHistory = searchParams?.get("tab") === "history";
   const [editing, setEditing] = useState(false);
   const [historyOnly, setHistoryOnly] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const guideId =
     typeof params?.id === "string" ? params.id : Array.isArray(params?.id) ? params.id[0] ?? "" : "";
 
@@ -209,6 +225,30 @@ export default function GuidePage() {
   const guide = data?.data;
   const steps = useMemo(() => parseGuideSteps(guide?.body), [guide?.body]);
   const [done, setDone] = useState<Set<number>>(new Set());
+
+  /**
+   * The delete. It takes the guide's revisions with it (049's cascade), so the
+   * confirm dialog is the only thing between a mis-tap and a lost how-to.
+   * Invalidating the `guides` root also drops the list and the reference list,
+   * which share the section's page family (see guideKeys).
+   */
+  const remove = useMutation({
+    mutationFn: () => apiFetch<void>(`/api/v1/guides/${guideId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      setConfirmDelete(false);
+      queryClient.invalidateQueries({ queryKey: guideKeys.all });
+      notifications.show({ message: "Guide deleted", color: "teal" });
+      router.push("/dashboard/guides");
+    },
+    onError: (err: unknown) => {
+      setConfirmDelete(false);
+      notifications.show({
+        title: "Couldn't delete it",
+        message: err instanceof Error ? err.message : "Try again in a moment.",
+        color: "red",
+      });
+    },
+  });
 
   // The ticks are per guide id, and the id only exists after the client mounts
   // (a dynamic route), so they are read here rather than in useState's initial
@@ -326,6 +366,18 @@ export default function GuidePage() {
               >
                 History
               </button>
+              {/* Destructive, so it is the last action and drawn in the
+                  warning colour only on hover/focus: a red icon beside Edit
+                  would read as the page's main action. */}
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                aria-label="Delete this guide"
+                className={`${iconButton} hover:bg-warn-bg hover:text-danger`}
+                data-guide-delete-button
+              >
+                <IconTrash size={20} stroke={STROKE} aria-hidden />
+              </button>
             </>
           ) : undefined
         }
@@ -422,6 +474,15 @@ export default function GuidePage() {
           All {total} steps done. That&apos;s the whole guide.
         </p>
       )}
+
+      <ConfirmDialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={() => remove.mutate()}
+        title="Delete guide"
+        message={`Delete “${guide.title}”? Its saved versions go with it. This cannot be undone.`}
+        loading={remove.isPending}
+      />
     </div>
   );
 }
