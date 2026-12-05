@@ -35,8 +35,11 @@
  * alone is one kind of record; `entity_type` AND `entity_id` together is one
  * record's own trail, which is what a credential's page links to.
  *
- * Read-only, deliberately: activity_log is append-only (migration 050 writes it
- * from triggers only). This page has no write verb and must not grow one.
+ * Read-only, deliberately: activity_log is append-only — inserted by migration 050's
+ * triggers (plus one hand-written `read` INSERT in the MCP credential reveal,
+ * apps/mcp/internal/credential/reveal.go) and never updated or deleted by app
+ * code. This page has no write verb and must not grow one. See
+ * architecture/activity-log-append-only for every row rewrite that exists.
  */
 
 import { Suspense } from "react";
