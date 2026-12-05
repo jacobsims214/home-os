@@ -64,6 +64,7 @@ import { useClearMeal, useMealSuggestions, usePeople, usePlanMeal, useRecipes, u
 import { reportAllergies } from "@/lib/recipes/allergy";
 import { useNavRole } from "@/components/shared/use-nav-role";
 import SuggestionSheet from "@/components/meals/SuggestionSheet";
+import MealSlotSheet from "@/components/meals/MealSlotSheet";
 import PlannedMealWarning, { MealAllergyFlag } from "@/components/meals/PlannedMealWarning";
 import RateMealSheet from "@/components/meals/RateMealSheet";
 import {
@@ -163,6 +164,9 @@ export default function MealsPage() {
   // falls back to the recipe box (lib/recipes/api.ts explains why it asks).
   const suggestionsQuery = useMealSuggestions(suggestFor ? { date: suggestFor.date, slot: "dinner" } : null);
   const [rateMeal, setRateMeal] = useState<{ meal: Meal; day: WeekDay } | null>(null);
+  // Which day's slot editor is open (#6040). The week view writes dinners; the
+  // sheet is the way to any OTHER slot, and the way to a meal that is free text.
+  const [slotsFor, setSlotsFor] = useState<WeekDay | null>(null);
   const [planningId, setPlanningId] = useState<string | null>(null);
 
   // The current person, for a family_member who may only rate as themselves.
@@ -325,6 +329,7 @@ export default function MealsPage() {
                     onSuggest={() => setSuggestFor(day)}
                     onRate={() => day.dinner && setRateMeal({ meal: day.dinner, day })}
                     onClear={() => clearDinner(day)}
+                    onSlots={() => setSlotsFor(day)}
                     isLast={i === days.length - 1}
                   />
                 ))}
@@ -468,6 +473,24 @@ export default function MealsPage() {
         canRateOthers={canRateOthers}
         selfPersonId={canRateOthers ? null : selfPersonId}
       />
+
+      {/*
+        Every slot of a day, not only dinner (#6040). The week rows write
+        `slot: "dinner"`; this sheet is how breakfast, lunch and snack get set,
+        changed and cleared, and how a meal that is not a recipe is planned.
+        Writes follow the same rule the rows do: never for a day already gone
+        (#5305) — a meal that has been eaten is history.
+      */}
+      <MealSlotSheet
+        opened={slotsFor !== null}
+        onClose={() => setSlotsFor(null)}
+        date={slotsFor?.date ?? null}
+        dayLabel={slotsFor ? `${slotsFor.dow}, ${slotsFor.long}` : ""}
+        meals={slotsFor ? meals.filter((m) => m.date === slotsFor.date) : []}
+        recipes={recipes}
+        recipesLoading={recipesQuery.isLoading}
+        canWrite={canWrite && !(slotsFor?.isPast ?? false)}
+      />
     </div>
   );
 }
@@ -481,6 +504,7 @@ function DayRow({
   onSuggest,
   onRate,
   onClear,
+  onSlots,
   isLast,
 }: {
   day: WeekDay;
@@ -490,6 +514,8 @@ function DayRow({
   onSuggest: () => void;
   onRate: () => void;
   onClear: () => void;
+  /** Open the slot editor for this whole day (breakfast/lunch/snack too). */
+  onSlots: () => void;
   isLast: boolean;
 }) {
   const dinner = day.dinner;
@@ -689,11 +715,33 @@ function DayRow({
           </UnstyledButton>
         )}
 
-        {day.otherSlots.length > 0 && (
-          <Text size="xs" mt={4} style={{ color: "var(--ink-3)" }} data-meal-otherslots>
-            {day.otherSlots.length} more {day.otherSlots.length === 1 ? "meal" : "meals"} today:{" "}
-            {day.otherSlots.map((m) => m.title).join(", ")}
-          </Text>
+        {(day.otherSlots.length > 0 || !day.isPast) && (
+          <Group gap={6} mt={4} wrap="wrap" align="center">
+            {day.otherSlots.length > 0 && (
+              <Text size="xs" style={{ color: "var(--ink-3)" }} data-meal-otherslots>
+                {day.otherSlots.length} more {day.otherSlots.length === 1 ? "meal" : "meals"} today:{" "}
+                {day.otherSlots.map((m) => m.title).join(", ")}
+              </Text>
+            )}
+            {/*
+              A LONE PAST DAY WITH NO DINNER still offers nothing (#5305): the
+              settled row above is history. But a day that has any other meal
+              planned is not empty, so its breakfast/lunch/snack stay reachable
+              from the row that shows them.
+            */}
+            {(!day.isPast || day.otherSlots.length > 0) && (
+              <Button
+                variant="subtle"
+                size="compact-xs"
+                onClick={onSlots}
+                className="max-md:min-h-11"
+                data-meal-slots-inline
+                aria-label={`All meals on ${day.long}`}
+              >
+                All meals
+              </Button>
+            )}
+          </Group>
         )}
       </div>
     </div>
