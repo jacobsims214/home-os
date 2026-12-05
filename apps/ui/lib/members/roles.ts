@@ -186,6 +186,26 @@ export function canSetColorFor(
 }
 
 /**
+ * Whether this caller may change a given person's preferences (add, edit,
+ * remove) — people/handler.go `canEdit`, the rule every preference write goes
+ * through.
+ *
+ * Two clauses, and both are needed: the ROLE must hold people write
+ * (rolesFamily — a viewer, housesitter or vendor holds none, so they edit
+ * nobody, not even themselves), AND the caller must be a manager or the person
+ * whose record it is. A family member may change their own likes and dislikes;
+ * changing a child's needs a manager. The API refuses either way; this only
+ * decides whether the page offers the controls.
+ */
+export function canEditPreferences(
+  callerRole: string | null | undefined,
+  opts: { isSelf: boolean },
+): boolean {
+  if (!isMemberRole(callerRole) || !FAMILY.includes(callerRole)) return false;
+  return opts.isSelf || MANAGERS.includes(callerRole);
+}
+
+/**
  * The row actions for one member, or none.
  *
  * `ownerCount` lets the page withhold a demote/remove the API would refuse with

@@ -13,8 +13,12 @@ import {
   personCreateBody,
   personEditBody,
   personSubtitle,
+  blankPreference,
+  preferenceBody,
   preferenceCategory,
+  preferenceDraft,
   preferenceGroups,
+  preferenceKindOptions,
   relationLabel,
   schoolValue,
   splitAllergies,
@@ -155,4 +159,57 @@ test("isAccount reads the API's has_login, not the relationship", () => {
 test("accountLabel says the two words the list badges use", () => {
   assert.equal(accountLabel({ has_login: true }), "Signs in");
   assert.equal(accountLabel({ has_login: false }), "No login");
+});
+
+/**
+ * WRITING A PREFERENCE (#6031). The API's rules, caught before the request:
+ * kind is one of the four it defines, value is required, category is optional
+ * (omitted so the API's own "general" default applies), and notes are always
+ * sent so an emptied field clears them on a PUT that replaces every column.
+ */
+test("the kind picker offers the four kinds the API defines, and nothing else", () => {
+  assert.deepEqual(preferenceKindOptions(), [
+    { value: "like", label: "Like" },
+    { value: "dislike", label: "Dislike" },
+    { value: "dietary", label: "Dietary" },
+    { value: "other", label: "Other" },
+  ]);
+});
+
+test("preferenceBody sends kind and value, omits a blank category, and nulls a blank note", () => {
+  const { body, error } = preferenceBody({
+    kind: "dietary",
+    value: "  no pork  ",
+    category: "   ",
+    notes: "  ",
+  });
+  assert.equal(error, null);
+  // The value is trimmed; the blank category is LEFT OUT so the API defaults it
+  // to "general" rather than storing a category the person never chose.
+  assert.deepEqual(body, { kind: "dietary", value: "no pork", notes: null });
+  assert.equal("category" in body, false);
+});
+
+test("preferenceBody carries a category and a note when they are given", () => {
+  const { body } = preferenceBody({ kind: "like", value: "pizza", category: "food", notes: "Fridays" });
+  assert.deepEqual(body, { kind: "like", value: "pizza", category: "food", notes: "Fridays" });
+});
+
+test("preferenceBody refuses a missing value and an unknown kind", () => {
+  // A blank or whitespace-only value is the API's "value is required".
+  assert.equal(preferenceBody(blankPreference()).error, "Say what it is — a preference needs a value");
+  assert.equal(preferenceBody({ ...blankPreference(), value: "   " }).error !== null, true);
+  // A kind outside validKinds can never be sent, even if it reached the draft.
+  const bad = preferenceBody({ kind: "favourite", value: "pizza", category: "", notes: "" });
+  assert.equal(bad.error, "Choose likes, dislikes, dietary or other");
+  assert.deepEqual(bad.body, {});
+});
+
+test("preferenceDraft opens an existing row with its stored category, not the API default", () => {
+  const draft = preferenceDraft({ id: "p1", kind: "dislike", category: "texture", value: "mushrooms", notes: "Slimy." });
+  assert.deepEqual(draft, { kind: "dislike", category: "texture", value: "mushrooms", notes: "Slimy." });
+  // "general" is the API's default, so it is shown as the blank it means.
+  assert.equal(preferenceDraft({ id: "p2", kind: "like", category: "general", value: "pizza" }).category, "");
+  // A null note is an empty field, never the text "null".
+  assert.equal(preferenceDraft({ id: "p3", kind: "other", category: "general", value: "x", notes: null }).notes, "");
 });

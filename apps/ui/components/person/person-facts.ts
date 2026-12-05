@@ -256,3 +256,72 @@ export function preferenceCategory(category: string | null | undefined): string 
 function blankToNull(value: string | undefined): string | null {
   return (value ?? "").trim() || null;
 }
+
+// ---------------------------------------------------------------------------
+// Writing a preference (POST/PUT /people/{id}/preferences)
+// ---------------------------------------------------------------------------
+
+/**
+ * The preference form's fields, as strings — a new row is all blanks.
+ *
+ * `notes` is kept separate from `value` because they are separate columns: the
+ * value is the fact ("pizza", "no pork", "peanuts") and the note is what a
+ * cook needs around it ("only on Fridays"). The API stores the note as NULL
+ * when it is blank (handler.go `optText`), so an emptied note clears it.
+ */
+export interface PreferenceDraft {
+  kind: string;
+  category: string;
+  value: string;
+  notes: string;
+}
+
+/** A blank draft, defaulting to a like — the commonest thing a family records. */
+export function blankPreference(kind = "like"): PreferenceDraft {
+  return { kind, category: "", value: "", notes: "" };
+}
+
+/** The draft for editing an existing preference: every field as stored. */
+export function preferenceDraft(pref: PreferenceLike): PreferenceDraft {
+  return {
+    kind: pref.kind,
+    // The API defaults an omitted category to "general"; showing that word in
+    // the field would make it look like something the person chose.
+    category: preferenceCategory(pref.category),
+    value: pref.value ?? "",
+    notes: pref.notes ?? "",
+  };
+}
+
+/**
+ * The body of POST/PUT /people/{id}/preferences, or the message saying what is
+ * missing. The two rules the API enforces and a form can catch first:
+ * `kind` must be one of the four (handler.go `validKinds`) and `value` is
+ * required. Category and notes are optional; an empty category is left OUT of
+ * the body so the API's own "general" default applies rather than a value the
+ * form invented.
+ */
+export function preferenceBody(draft: PreferenceDraft): { body: Record<string, unknown>; error: string | null } {
+  const value = (draft.value ?? "").trim();
+  const kind = (draft.kind ?? "").trim();
+  if (!value) return { body: {}, error: "Say what it is — a preference needs a value" };
+  if (!(PREFERENCE_KINDS as readonly string[]).includes(kind)) {
+    return { body: {}, error: "Choose likes, dislikes, dietary or other" };
+  }
+  const body: Record<string, unknown> = { kind, value };
+  const category = (draft.category ?? "").trim();
+  if (category) body.category = category;
+  // Always sent, so clearing the field clears the note (the API's PUT
+  // replaces every field).
+  body.notes = (draft.notes ?? "").trim() || null;
+  return { body, error: null };
+}
+
+/**
+ * The options a kind picker offers: the API's four kinds and nothing else
+ * (handler.go `validKinds`), labelled the way the page lists them. A kind the
+ * API does not define cannot be picked, so it cannot be sent.
+ */
+export function preferenceKindOptions(): { value: string; label: string }[] {
+  return PREFERENCE_KINDS.map((kind) => ({ value: kind, label: preferenceKindLabel(kind) }));
+}
