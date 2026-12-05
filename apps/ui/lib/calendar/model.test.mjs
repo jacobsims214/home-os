@@ -11,6 +11,7 @@ import {
   emptyReason,
   civilInstant,
   daysFromEvents,
+  deleteConfirm,
   eventBody,
   instantInZone,
   missingDayTable,
@@ -466,6 +467,31 @@ test("a new event always sends its dates, and an untouched one-off still edits",
   assert.equal(patch.rrule, "");
   assert.equal("start" in patch, false);
   assert.equal("timezone" in patch, false, "an untouched schedule sends no zone either, so the stored TZID stays");
+});
+
+// ── deleting: the whole series, said before it happens ──────
+
+test("deleting a repeating event asks about every date, and names the one tapped", () => {
+  const series = groupSeries(PIANO)[0];
+  const ask = deleteConfirm(series, THURSDAY);
+  assert.equal(ask.deletesSeries, true);
+  assert.match(ask.title, /every date/i);
+  assert.match(ask.message, /the 2 this view shows/, "how many dates go, not 'this event'");
+  assert.match(ask.message, /and any outside it/, "the delete is not bounded by the window on screen");
+  assert.match(ask.message, /Thu, Nov 19/, "the tapped date is named, so it is not read as 'this one only'");
+  assert.match(ask.confirmLabel, /all dates/i);
+});
+
+test("deleting a one-off asks about the event, not a series", () => {
+  const oneOff = { id: "dentist", calendar_id: "family", event_type: "family", title: "Dentist",
+    start: "2026-11-20T15:00:00Z", end: "2026-11-20T16:00:00Z", all_day: false,
+    local_date: "2026-11-20", weekday: "Friday", local_time: "10:00", end_local_date: "2026-11-20", end_local_time: "11:00" };
+  const series = groupSeries([oneOff])[0];
+  const ask = deleteConfirm(series, oneOff);
+  assert.equal(ask.deletesSeries, false);
+  assert.equal(ask.title, "Delete this event?");
+  assert.equal(ask.confirmLabel, "Delete event");
+  assert.match(ask.message, /Dentist/);
 });
 // ── degrades without the API's day table ────────────────────
 

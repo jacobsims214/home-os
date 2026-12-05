@@ -978,6 +978,49 @@ function sameInstant(a: string | undefined, b: string | undefined): boolean {
 }
 
 /**
+ * What deleting this event will actually delete, in the words the confirm asks.
+ *
+ * `DELETE /calendars/{id}/events/{eventId}` takes the SERIES id, and every
+ * occurrence of a repeating event carries it, so a person who opened the
+ * Thursday occurrence and pressed Delete loses Tuesday too. There is no
+ * per-occurrence delete in the REST API yet (the MCP has scope=this; KB
+ * architecture/api-calendar-recurrence.md), so the only honest options are to
+ * say it before the write or not to offer the button — and this says it.
+ *
+ * `occurrence` is the one that was tapped; it is named so the confirm cannot be
+ * read as "this date only".
+ */
+export function deleteConfirm(
+  series: Series | null,
+  occurrence: CalEvent | null,
+): { title: string; message: string; confirmLabel: string; deletesSeries: boolean } {
+  const ev = occurrence ?? series?.occurrences[0] ?? null;
+  const count = series?.occurrences.length ?? 0;
+  if (!series || !ev || !series.repeating) {
+    return {
+      title: "Delete this event?",
+      message: ev ? `“${ev.title}” will be removed from the calendar for everyone in the family.` : "This event will be removed.",
+      confirmLabel: "Delete event",
+      deletesSeries: false,
+    };
+  }
+  const tapped = formatDayLabel(ev.local_date ?? "", ev.weekday ?? "");
+  // The count is what is ON SCREEN. The delete is not bounded by the view: it
+  // takes every occurrence the series has, on either side of the window too.
+  const dates =
+    count > 1
+      ? `all of its dates — the ${count} this view shows, including ${tapped}, and any outside it`
+      : "every date in the series";
+  return {
+    title: "Delete every date in this series?",
+    message: `“${ev.title}” repeats, and Home OS deletes a repeating event as a whole: this removes ${dates} from the calendar for everyone in the family. ` +
+      `To clear just ${tapped}, change that date on the series instead — deleting one occurrence on its own is not something this screen can do yet.`,
+    confirmLabel: "Delete all dates",
+    deletesSeries: true,
+  };
+}
+
+/**
  * The PATCH body for editing an event that already exists.
  *
  * A repeating event is ONE stored row whose master DTSTART is the series' first

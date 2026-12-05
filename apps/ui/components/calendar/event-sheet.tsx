@@ -15,6 +15,7 @@
  * from another module, and a bill's mirror must never read as bill state.
  */
 import { Button } from "@mantine/core";
+import { useState } from "react";
 import {
   IconBell,
   IconCalendarEvent,
@@ -27,9 +28,11 @@ import {
   IconUsers,
 } from "@tabler/icons-react";
 import ResponsiveModal, { ResponsiveModalActions } from "@/components/ui/ResponsiveModal";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import {
   attributionLine,
   billReading,
+  deleteConfirm,
   formatDayLabel,
   formatWallClock,
   formatWhen,
@@ -80,6 +83,7 @@ export default function EventSheet({
   onDelete,
   onOpenRecord,
 }: EventSheetProps) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const ev = occurrence ?? series?.occurrences[0] ?? null;
   // Nothing to show: draw nothing. (Rendering a placeholder here left its text
   // visible under the next dialog while the sheet animated out.)
@@ -89,6 +93,7 @@ export default function EventSheet({
   const ro = readOnlyReason(ev, cal);
   const repeat = repeatSummary(ev);
   const bill = billReading(ev, bills, today, { onBillsCalendar: cal?.type === "bills" });
+  const ask = deleteConfirm(series, ev);
   const author = attributionLine(attribution);
   const involved = people.slice(0, 0); // The API does not return attendees yet; see the note below.
 
@@ -204,10 +209,10 @@ export default function EventSheet({
             color="red"
             size="sm"
             leftSection={<IconTrash size={16} stroke={ICON_STROKE} />}
-            onClick={onDelete}
+            onClick={() => setConfirmDelete(true)}
             data-testid="sheet-delete"
           >
-            Delete
+            {series.repeating ? "Delete all dates" : "Delete"}
           </Button>
         )}
         <span className="flex-1" />
@@ -237,6 +242,22 @@ export default function EventSheet({
           </Button>
         )}
       </ResponsiveModalActions>
+
+      {/* DELETE TAKES THE WHOLE SERIES. `DELETE /events/{id}` takes the series
+          id, and an occurrence carries its series' id, so a person who opened
+          Thursday and pressed Delete loses Tuesday too. The button says "all
+          dates" and this dialog says what will go before anything does. */}
+      <ConfirmDialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={() => {
+          setConfirmDelete(false);
+          onDelete();
+        }}
+        title={ask.title}
+        message={ask.message}
+        confirmLabel={ask.confirmLabel}
+      />
     </ResponsiveModal>
   );
 }

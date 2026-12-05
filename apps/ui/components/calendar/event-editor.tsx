@@ -32,10 +32,12 @@ import { useEffect, useMemo, useState } from "react";
 import { Button, Switch, Textarea, TextInput, Select, NumberInput } from "@mantine/core";
 import { IconAlertTriangle, IconPlus, IconTrash } from "@tabler/icons-react";
 import ResponsiveModal, { ResponsiveModalActions } from "@/components/ui/ResponsiveModal";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import {
   MAX_REMINDERS,
   REMINDER_CHOICES,
   canWriteIn,
+  deleteConfirm,
   formatUntil,
   recurrenceFromForm,
   ruleLabel,
@@ -118,6 +120,7 @@ export default function EventEditor({
 }: EventEditorProps) {
   const [v, setV] = useState<EventFormValues>(() => initialValues(series, occurrence, anchorDate));
   const [formError, setFormError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Re-seed whenever the sheet is opened for another event (or for a new one).
   useEffect(() => {
@@ -142,6 +145,7 @@ export default function EventEditor({
   // the form opens on the occurrence the person tapped. Moving the dates is
   // therefore a re-anchor, and the person has to hear that before saving.
   const movedDates = !!occurrence && scheduleChanged(v, occurrence, timezone);
+  const ask = deleteConfirm(series, occurrence);
 
   function submit() {
     setFormError(null);
@@ -425,7 +429,7 @@ export default function EventEditor({
             size="sm"
             justify="flex-start"
             leftSection={<IconTrash size={16} stroke={ICON_STROKE} />}
-            onClick={onDelete}
+            onClick={() => setConfirmDelete(true)}
             data-testid="editor-delete"
           >
             Delete {wasRepeating ? "all dates" : "event"}
@@ -441,6 +445,20 @@ export default function EventEditor({
           </Button>
         </ResponsiveModalActions>
       </form>
+
+      {/* Deleting from the editor is the same write as from the sheet, and it
+          takes the whole series: say so before it happens. */}
+      <ConfirmDialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={() => {
+          setConfirmDelete(false);
+          onDelete();
+        }}
+        title={ask.title}
+        message={ask.message}
+        confirmLabel={ask.confirmLabel}
+      />
     </ResponsiveModal>
   );
 }
