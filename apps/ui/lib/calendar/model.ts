@@ -948,6 +948,77 @@ export function eventBody(
   return body;
 }
 
+/**
+ * Whether the form's schedule differs from the occurrence it was seeded from.
+ *
+ * The editor seeds its dates and times from the occurrence the person tapped
+ * (event-editor.tsx `initialValues`), so this is "did they touch the when", not
+ * "is this the series' first date". Instants are compared by value: the API
+ * sends "…T21:00:00Z" and `instantInZone` returns "…T21:00:00.000Z".
+ */
+export function scheduleChanged(
+  v: EventFormValues,
+  occurrence: Pick<CalEvent, "start" | "end" | "all_day"> | null | undefined,
+  timezone: string | null | undefined,
+): boolean {
+  if (!occurrence) return true;
+  const body = eventBody(v, timezone);
+  return !(
+    sameInstant(body.start, occurrence.start) &&
+    sameInstant(body.end, occurrence.end) &&
+    body.all_day === !!occurrence.all_day
+  );
+}
+
+function sameInstant(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  return Number.isFinite(ta) && Number.isFinite(tb) && ta === tb;
+}
+
+/**
+ * The PATCH body for editing an event that already exists.
+ *
+ * A repeating event is ONE stored row whose master DTSTART is the series' first
+ * date; the listing shows its occurrences, and the editor opens on the one the
+ * person tapped. Sending `start`/`end`/`all_day` on every save therefore
+ * re-anchors the series on THAT date — renaming a Tue/Thu lesson from its
+ * Thursday occurrence would move DTSTART to the Thursday and drop every earlier
+ * date, silently, because the RRULE counts from DTSTART.
+ *
+ * So the schedule is sent only when the person changed it. A text, reminder or
+ * rule edit leaves the stored master's own dates alone, which is what "edit all
+ * dates" has to mean. When the schedule DID change the whole body goes, and the
+ * editor's scope banner says the series restarts on the date it was opened on.
+ */
+export function updateEventPatch(
+  v: EventFormValues,
+  occurrence: Pick<CalEvent, "start" | "end" | "all_day"> | null | undefined,
+  timezone: string | null | undefined,
+): {
+  title: string;
+  description: string;
+  location: string;
+  event_type: string;
+  rrule: string;
+  reminders: { minutes_before: number }[];
+  start?: string;
+  end?: string;
+  all_day?: boolean;
+  timezone?: string;
+} {
+  const body = eventBody(v, timezone);
+  if (scheduleChanged(v, occurrence, timezone)) return body;
+  // The schedule and its zone both stay behind: a PATCH that restates an
+  // instant also restates the TZID it is placed in, which would re-render a
+  // phone-made series (written in another zone) at a different wall clock. With
+  // none of the three sent, the API keeps the stored master, and a rule that
+  // just became repeating picks up the household's zone on its own.
+  const { start: _start, end: _end, all_day: _allDay, timezone: _tz, ...rest } = body;
+  return rest;
+}
+
 // ── the view's date label (the toolbar's title) ──────────────
 
 /**

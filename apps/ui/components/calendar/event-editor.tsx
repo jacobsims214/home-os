@@ -17,6 +17,12 @@
  *    stored event; its PATCH changes all of them. The banner says so before the
  *    person saves, because "Edit this one" is exactly the option the API cannot
  *    honour yet and a control that lies is worse than no control.
+ *  - THE TAPPED OCCURRENCE IS NOT THE SERIES' FIRST DATE. The form opens on the
+ *    date the person tapped, while the stored master's DTSTART is the series'
+ *    first occurrence. The page builds the PATCH with `updateEventPatch`, which
+ *    leaves start/end/all_day out unless the person actually changed them; a
+ *    title-only edit therefore keeps every date, and a date change says in the
+ *    banner that the series restarts from the date shown.
  *
  * Dates and times are typed by a person in the HOUSEHOLD's zone, which the page
  * sends as `timezone`, so a weekly 4:00 PM lesson stays at 4:00 PM across DST.
@@ -33,6 +39,7 @@ import {
   formatUntil,
   recurrenceFromForm,
   ruleLabel,
+  scheduleChanged,
   type CalendarRow,
   type CalEvent,
   type EventFormValues,
@@ -131,6 +138,10 @@ export default function EventEditor({
   const repeatRule = recurrenceFromForm(v);
   const wasRepeating = !!occurrence?.rrule;
   const ruleChanged = wasRepeating && repeatRule !== (occurrence?.rrule ?? "");
+  // A repeating event's stored master starts on the SERIES' first date, while
+  // the form opens on the occurrence the person tapped. Moving the dates is
+  // therefore a re-anchor, and the person has to hear that before saving.
+  const movedDates = !!occurrence && scheduleChanged(v, occurrence, timezone);
 
   function submit() {
     setFormError(null);
@@ -205,6 +216,18 @@ export default function EventEditor({
                 <>
                   {" "}
                   You&apos;ve changed how it repeats, which always applies to the whole series.
+                </>
+              )}
+              {movedDates && (
+                <>
+                  {" "}
+                  You&apos;ve changed the date or time: the series restarts from{" "}
+                  <b className="font-semibold">
+                    {v.startDate}
+                    {v.allDay ? "" : ` at ${v.startTime || "09:00"}`}
+                  </b>{" "}
+                  and counts its repeats from there, so earlier dates move with it or drop off. Changing only the title, notes or a
+                  reminder keeps every date where it is.
                 </>
               )}
             </span>

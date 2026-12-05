@@ -38,7 +38,10 @@
  * PATCH edits a series as a whole — there is no per-occurrence scope yet (KB
  * architecture/api-calendar-recurrence.md). The editor says "Saving changes
  * every date" before the person commits, and offers no "just this one" button
- * that could not keep its promise.
+ * that could not keep its promise. What it DOES get right is that a title-only
+ * edit of an occurrence does not move the series: the PATCH carries the
+ * schedule only when the person changed it (`updateEventPatch` in
+ * lib/calendar/model.ts).
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -64,6 +67,7 @@ import {
   rangeFor,
   rangeTitle,
   seriesId,
+  updateEventPatch,
   weekRangeLabel,
   type AgendaDay,
   type BillReading,
@@ -235,8 +239,14 @@ export default function CalendarPage() {
     const failed = (err: unknown) => setSaveError(err instanceof Error ? err.message : "That didn't save. Try again.");
     if (target.eventId) {
       // The series' own id: an occurrence and its siblings share it, and the
-      // API's PATCH takes that id.
-      updateEvent.mutate({ calendarId: target.calendarId, eventId: target.eventId, body }, { onSuccess: done, onError: failed });
+      // API's PATCH takes that id. The schedule goes only when the person
+      // changed it (updateEventPatch): the editor seeds its dates from the
+      // tapped occurrence, so sending them on a title-only edit would re-anchor
+      // the whole series on that date and drop its earlier occurrences.
+      updateEvent.mutate(
+        { calendarId: target.calendarId, eventId: target.eventId, body: updateEventPatch(values, editing?.occurrence ?? null, timezone) },
+        { onSuccess: done, onError: failed },
+      );
       return;
     }
     // A new event belongs to the calendar in the form; event_type is a kind the
