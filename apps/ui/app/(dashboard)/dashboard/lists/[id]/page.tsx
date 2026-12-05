@@ -112,11 +112,20 @@ export default function ListDetailPage() {
   // UTC browser's. todayKey() takes it as an argument (see lib/lists/model).
   const day = useHouseholdToday();
   // The feed is the live truth; the detail query is the first paint. Prefer the
-  // feed the moment it has anything, so an optimistic tick is never overwritten
+  // feed from its FIRST ANSWER ON, so an optimistic tick is never overwritten
   // by a slower detail response.
+  //
+  // "First answer", not "first non-empty answer" (#6037): `feed.data` is the
+  // list, and an EMPTY feed means the list is genuinely empty. Falling back to
+  // `list.items` when the feed is empty resurrects rows that were just deleted
+  // — `listQuery` was fetched once at mount and is never refetched, so deleting
+  // the last item (or the last few, after a full read) redrew the deleted rows
+  // from the stale detail response. The feed's full read is authoritative
+  // precisely because the since-feed never reports deletions (see
+  // lib/lists/api.ts).
   const items = useMemo<ListItem[]>(() => {
     const fed = feed.data?.items;
-    if (fed && fed.length > 0) return fed;
+    if (feed.data) return fed ?? [];
     return list?.items ?? [];
   }, [feed.data, list?.items]);
 

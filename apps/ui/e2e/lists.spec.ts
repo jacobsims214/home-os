@@ -600,6 +600,142 @@ test.describe("chores and grouping", () => {
   });
 });
 
+// ── 4b. ONE ITEM'S OWN FIELDS: ASSIGN, AND REMOVE (#6037) ──
+//
+// The check-off had the coverage; the other half of "open a list and manage its
+// items" did not. `PATCH /items/:id` and `DELETE /items/:id` were routed in the
+// fake backend but no test ever drove them, so "reassigned" and "deleted" in
+// the ticket's criterion were unproven — and the delete path was in fact
+// broken twice over (#6037): the row redrew from a stale detail query, and the
+// editor's own mutation invalidated the since-feed, which by design cannot
+// report a deletion.
+
+test.describe("one item's own fields", () => {
+  /** Open an item's editor from its row (the row body IS the edit button). */
+  async function openEditor(page: Page, text: string) {
+    await page.getByRole("button", { name: `Edit ${text}` }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit item" });
+    await expect(dialog).toBeVisible();
+    return dialog;
+  }
+
+  test("a chore can be assigned to a person from the item editor", async ({ loggedInPage: page }) => {
+    const backend = newBackend();
+    await wire(page, backend);
+    await page.goto("/dashboard/lists/lst-chores");
+
+    const dialog = await openEditor(page, "Unload the dishwasher");
+    // The chore form is where a person sets who does it.
+    await dialog.getByLabel(/Who.s doing it/).selectOption("u-amber");
+    await dialog.getByRole("button", { name: "Save" }).click();
+
+    // The PATCH carried the assignee (the whole body goes every time, so a
+    // cleared field can clear rather than be omitted).
+    const patch = backend.writes.find((w) => w === "PATCH /lists/lst-chores/items/c1");
+    expect(patch, `writes: ${backend.writes.join(" | ")}`).toBeTruthy();
+    const row = backend.items["lst-chores"].find((r) => r.id === "c1")!;
+    expect(row.assignee_person_id).toBe("u-amber");
+
+    // And the row says who it is for, on the open list.
+    const item = page.locator('[data-item="c1"]');
+    await expect(item.getByText("Amber")).toBeVisible();
+  });
+
+  test("an assignment can be cleared back to Anyone", async ({ loggedInPage: page }) => {
+    const backend = newBackend();
+    backend.items["lst-chores"][0].assignee_person_id = "u-amber";
+    await wire(page, backend);
+    await page.goto("/dashboard/lists/lst-chores");
+    await expect(page.locator('[data-item="c1"]').getByText("Amber")).toBeVisible();
+
+    const dialog = await openEditor(page, "Unload the dishwasher");
+    await dialog.getByLabel(/Who.s doing it/).selectOption("");
+    await dialog.getByRole("button", { name: "Save" }).click();
+
+    // Explicit null, not an omitted key: PATCH is a partial, so omission would
+    // keep the old assignee and the chip would never go away.
+    expect(backend.items["lst-chores"].find((r) => r.id === "c1")!.assignee_person_id).toBeNull();
+    await expect(page.locator('[data-item="c1"]').getByText("Amber")).toHaveCount(0);
+  });
+
+  test("an item can be deleted, and its row leaves the list", async ({ loggedInPage: page }) => {
+    const backend = newBackend();
+    await wire(page, backend);
+    await page.goto(`/dashboard/lists/${LIST_ID}`);
+
+    await expect(page.locator('[data-item="i4"]')).toBeVisible();
+    // "4 left of 5", before.
+    await expect(page.locator("[data-open-count]")).toContainText("4");
+    await expect(page.locator("[data-open-count]")).toContainText("of 5");
+
+    const dialog = await openEditor(page, "Ground beef");
+    await dialog.getByRole("button", { name: "Remove" }).click();
+
+    // Gone from the wire AND from the screen: the since-feed cannot report a
+    // deletion, so the row has to come out of the cache itself.
+    await expect.poll(() => backend.writes.includes(`DELETE /lists/${LIST_ID}/items/i4`)).toBe(true);
+    await expect(page.locator('[data-item="i4"]')).toHaveCount(0);
+    await expect(page.locator("[data-open-count]")).toContainText("of 4");
+  });
+
+  test("deleting the last item leaves an empty list, not a resurrected row", async ({ loggedInPage: page }) => {
+    // The second half of the #6037 bug: the page used to fall back to the
+    // DETAIL query whenever the feed was empty. `listQuery` is fetched once at
+    // mount, so the deleted row came straight back — most visibly when the
+    // deletion emptied the list.
+    const backend = newBackend();
+    backend.items["lst-chores"] = [structuredClone(backend.items["lst-chores"][0])];
+    await wire(page, backend);
+    await page.goto("/dashboard/lists/lst-chores");
+    await expect(page.locator('[data-item="c1"]')).toBeVisible();
+
+    const dialog = await openEditor(page, "Unload the dishwasher");
+    await dialog.getByRole("button", { name: "Remove" }).click();
+
+    await expect.poll(() => backend.writes.includes("DELETE /lists/lst-chores/items/c1")).toBe(true);
+    await expect(page.locator('[data-item="c1"]')).toHaveCount(0);
+    await expect(page.getByText("Everything is checked off")).toBeVisible();
+  });
+
+  test("an item the agent added appears, and can be checked off", async ({ loggedInPage: page }) => {
+    // The agent path (`list_add_items`) writes the same rows the API does. This
+    // seeds what that tool would have written and then does the family's part:
+    // the row shows, and ticking it moves checked_at with it.
+    const backend = newBackend();
+    await wire(page, backend);
+    await page.goto(`/dashboard/lists/${LIST_ID}`);
+    await expect(page.locator("[data-open-count]")).toContainText("of 5");
+
+    // What list_add_items inserts: no id the browser chose, position at the
+    // end, checked off and checked_at NULL to begin with.
+    backend.items[LIST_ID].push(
+      item({
+        id: "i-agent-1",
+        text: "Dish soap",
+        section: "Household",
+        quantity: 1,
+        unit: "bottle",
+        position: 6,
+      }),
+    );
+
+    // The open page picks it up on its next poll, with no reload.
+    await expect(page.getByText("Dish soap")).toBeVisible({ timeout: 12_000 });
+    await expect(page.locator("[data-open-count]")).toContainText("of 6");
+
+    // And the row that arrives is a normal row: one tap checks it off.
+    const soap = checkBox(page, "i-agent-1");
+    await soap.click();
+    await expect(soap).toHaveAttribute("aria-checked", "true");
+    await expect.poll(() => backend.writes.includes(`POST /lists/${LIST_ID}/items/check i-agent-1`)).toBe(true);
+    // `checked_at` following `checked` is the DATABASE's job, not the stub's:
+    // the CHECK `checked = (checked_at IS NOT NULL)` plus the before-write
+    // trigger (migration 046) are pinned in apps/api/internal/lists/
+    // handler_test.go against real Postgres. Here the wire is what matters.
+    expect(backend.items[LIST_ID].find((r) => r.id === "i-agent-1")!.checked).toBe(true);
+  });
+});
+
 // ── 5. THE INDEX, ROLES, AND MOBILE LAYOUT ─────────────────
 
 test.describe("lists index", () => {
