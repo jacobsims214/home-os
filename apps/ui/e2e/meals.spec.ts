@@ -186,10 +186,17 @@ async function stubApi(page: Page, routes: Routes = {}): Promise<Writes> {
     return route.fulfill({ json: { data: routes.plans ?? PLAN, from: WEEK_FROM, to: WEEK_TO } });
   });
 
-  // Rating a meal.
+  // Rating a meal: PUT upserts one row, DELETE (#6041) takes it back. A DELETE
+  // carries no body, so `postDataJSON()` (which throws on an empty body) is
+  // only called when there is one.
   await page.route("**/bff/meals/*/feedback/*", async (route) => {
     const req = route.request();
-    writes.push({ method: req.method(), url: new URL(req.url()).pathname, body: req.postDataJSON() });
+    writes.push({
+      method: req.method(),
+      url: new URL(req.url()).pathname,
+      body: req.postData() ? req.postDataJSON() : null,
+    });
+    if (req.method() === "DELETE") return route.fulfill({ status: 204, body: "" });
     return route.fulfill({ json: { data: { id: "f-new" } } });
   });
   return writes;
@@ -459,6 +466,39 @@ for (const colorScheme of ["light", "dark"] as const) {
       const put = writes.find((w) => w.method === "PUT" && w.url.includes("/feedback/"))!;
       expect(put.url).toBe("/bff/meals/m1/feedback/p1");
       expect((put.body as { rating: number }).rating).toBe(4);
+    });
+
+    test("phone 390: an existing rating shows on the meal and can be removed (#6041)", async ({ loggedInPage: page }, testInfo) => {
+      onlyOn("phone");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await freezeToday(page);
+      const writes = await stubApi(page);
+      await gotoMeals(page);
+
+      // The week row already shows the average of the one rating on m1 (Nora, 5).
+      const monday = page.locator('[data-meal-day="2026-11-16"]');
+      await expect(monday).toContainText("5.0");
+
+      await monday.locator("[data-meal-rate]").click();
+      const sheet = page.locator("[data-rate-body]");
+      await expect(sheet).toBeVisible();
+
+      // Reopening the sheet shows WHO rated and pre-fills their stars, instead
+      // of empty rows that read as "nobody rated this".
+      await expect(sheet.locator('[data-rate-existing="p1"]')).toContainText("rated 5");
+      await expect(sheet.locator('[data-rate-person="p1"] input[aria-label="5 stars for Nora"]')).toBeChecked();
+      await expect(sheet.locator('[data-rate-remove="p1"]')).toBeVisible();
+      // Theo has not rated, so he gets no remove action.
+      await expect(sheet.locator('[data-rate-remove="p2"]')).toHaveCount(0);
+      await snap(page, testInfo, "meals-rate-existing-phone", false);
+
+      await sheet.locator('[data-rate-remove="p1"]').click();
+
+      await expect.poll(() => writes.length).toBeGreaterThan(0);
+      const del = writes.find((w) => w.method === "DELETE" && w.url.includes("/feedback/"))!;
+      expect(del.url).toBe("/bff/meals/m1/feedback/p1");
+      // The row's action goes away once the server confirms it.
+      await expect(sheet.locator('[data-rate-remove="p1"]')).toHaveCount(0);
     });
 
     test("phone 390: the grocery preview shows Add / On the list / Check amount, then writes once", async ({ loggedInPage: page }, testInfo) => {

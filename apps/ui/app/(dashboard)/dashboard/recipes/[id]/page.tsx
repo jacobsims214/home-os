@@ -33,6 +33,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
+  ActionIcon,
   Badge,
   Button,
   Card,
@@ -57,7 +58,8 @@ import {
   IconTrash,
   IconUsers,
 } from "@tabler/icons-react";
-import { useDeleteRecipe, useMealPlans, usePeople, useRateMeal, useRecipe } from "@/lib/recipes/api";
+import { useDeleteRecipe, useDeleteFeedback, useMealPlans, usePeople, useRateMeal, useRecipe } from "@/lib/recipes/api";
+import type { MealFeedback } from "@/lib/recipes/types";
 import { addConfirmCopy, needsAddConfirm, reportAllergies } from "@/lib/recipes/allergy";
 import { formatQuantity, groupBySection, parseSteps } from "@/lib/recipes/ingredients";
 import AllergyBanner from "@/components/recipes/AllergyBanner";
@@ -556,6 +558,7 @@ export default function RecipeDetailPage() {
       {rateOpen && nextPlanned && (
         <RateMealModal
           mealId={nextPlanned.id}
+          feedback={nextPlanned.feedback}
           people={people ?? []}
           canRateOthers={canRateOthers}
           onClose={() => setRateOpen(false)}
@@ -573,29 +576,74 @@ export default function RecipeDetailPage() {
  */
 function RateMealModal({
   mealId,
+  feedback,
   people,
   canRateOthers,
   onClose,
 }: {
   mealId: string;
+  /** What is already recorded on this meal, so the modal opens on it (#6041). */
+  feedback: MealFeedback[];
   people: Array<{ id: string; display_name: string; user_id?: string | null }>;
   canRateOthers: boolean;
   onClose: () => void;
 }) {
   const rate = useRateMeal(mealId);
-  const [values, setValues] = useState<Record<string, number>>({});
+  const remove = useDeleteFeedback(mealId);
+  // The modal is mounted fresh per open (`{rateOpen && nextPlanned && ...}`),
+  // so the initial state is exactly "what the server says today".
+  const [existing, setExisting] = useState<MealFeedback[]>(feedback);
+  const [values, setValues] = useState<Record<string, number>>(() => {
+    const seeded: Record<string, number> = {};
+    for (const f of feedback) {
+      if (f.person_id && typeof f.rating === "number" && f.rating > 0) seeded[f.person_id] = f.rating;
+    }
+    return seeded;
+  });
   const [comment, setComment] = useState("");
+  const [removing, setRemoving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const byPerson = new Map(existing.filter((f) => f.person_id).map((f) => [f.person_id!, f]));
+
+  const removeRating = async (personId: string, name: string) => {
+    setRemoving(personId);
+    setError(null);
+    try {
+      await remove.mutateAsync({ personId });
+    } catch (err) {
+      // 404: another device already removed it, which is the same end state.
+      if ((err as { status?: number })?.status !== 404) {
+        setError("Could not remove that rating. Try again in a moment.");
+        setRemoving(null);
+        return;
+      }
+    }
+    setExisting((prev) => prev.filter((f) => f.person_id !== personId));
+    setValues((prev) => {
+      const next = { ...prev };
+      delete next[personId];
+      return next;
+    });
+    setRemoving(null);
+    notifications.show({ message: `${name}'s rating removed.`, color: "teal" });
+  };
 
   const submit = async () => {
     const entries = Object.entries(values).filter(([, v]) => v > 0);
     if (entries.length === 0) {
+      if (existing.length < feedback.length) {
+        onClose();
+        return;
+      }
       setError("Pick a star rating for at least one person.");
       return;
     }
     try {
       for (const [personId, rating] of entries) {
-        await rate.mutateAsync({ personId, rating, comment: comment || undefined });
+        // PUT replaces the row: keep a comment already left unless one is typed.
+        const kept = comment.trim() || byPerson.get(personId)?.comment || undefined;
+        await rate.mutateAsync({ personId, rating, comment: kept });
       }
       notifications.show({ message: "Ratings saved — thanks!", color: "teal" });
       onClose();
@@ -607,22 +655,47 @@ function RateMealModal({
   return (
     <Modal opened onClose={onClose} title="How was it?" centered>
       <Stack gap="sm">
-        {people.map((p) => (
-          <Group key={p.id} justify="space-between" wrap="nowrap" gap="sm">
-            <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>
-              {p.display_name}
-            </Text>
-            <Rating
-              value={values[p.id] ?? 0}
-              onChange={(v) => {
-                setError(null);
-                setValues((prev) => ({ ...prev, [p.id]: v }));
-              }}
-              size="lg"
-              aria-label={`Rating for ${p.display_name}`}
-            />
-          </Group>
-        ))}
+        {people.map((p) => {
+          const prev = byPerson.get(p.id);
+          const hasPrev = typeof prev?.rating === "number" && prev.rating > 0;
+          return (
+            <Group key={p.id} justify="space-between" wrap="nowrap" gap="sm">
+              <div style={{ minWidth: 0 }}>
+                <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>
+                  {p.display_name}
+                </Text>
+                {hasPrev && (
+                  <Text size="xs" style={{ color: "var(--ink-3)" }} data-rate-existing={p.id}>
+                    rated {prev!.rating}
+                    {prev!.comment ? ` · “${prev!.comment}”` : ""}
+                  </Text>
+                )}
+              </div>
+              <Rating
+                value={values[p.id] ?? 0}
+                onChange={(v) => {
+                  setError(null);
+                  setValues((prevValues) => ({ ...prevValues, [p.id]: v }));
+                }}
+                size="lg"
+                aria-label={`Rating for ${p.display_name}`}
+              />
+              {hasPrev && (
+                <ActionIcon
+                  variant="subtle"
+                  color="red"
+                  size="lg"
+                  loading={removing === p.id}
+                  onClick={() => removeRating(p.id, p.display_name)}
+                  aria-label={`Remove ${p.display_name}'s rating`}
+                  data-rate-remove={p.id}
+                >
+                  <IconTrash size={16} stroke={1.75} />
+                </ActionIcon>
+              )}
+            </Group>
+          );
+        })}
         <Textarea
           label="Comment (optional)"
           value={comment}

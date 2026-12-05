@@ -13,6 +13,7 @@
  *   GET    /meal-plans?from&to   planned meals with their feedback
  *   GET    /meals/{id}/feedback  one meal's ratings
  *   PUT    /meals/{id}/feedback/{personId}   upsert one person's rating
+ *   DELETE /meals/{id}/feedback/{personId}   remove one person's rating
  *   GET    /people               the household, INCLUDING allergies
  *
  * Two things worth knowing before changing these:
@@ -136,6 +137,9 @@ export function useMealFeedback(mealId: string | undefined) {
  * and family managers may rate for anyone — kids have no login, so a parent
  * rates for them; a family_member may only rate as their own person. The API
  * enforces that (meals.Policy), the UI only offers what the role can do.
+ *
+ * A PUT sends both fields, so re-rating without a comment clears the old one —
+ * which is what the sheet means by "applies to your rating".
  */
 export function useRateMeal(mealId: string) {
   const queryClient = useQueryClient();
@@ -147,6 +151,35 @@ export function useRateMeal(mealId: string) {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: mealKeys.all });
+    },
+  });
+}
+
+/**
+ * Removes one person's feedback on a meal: DELETE /meals/{id}/feedback/{personId}
+ * (#6041). The API answers 204, and 404 when that person had none — a double
+ * tap therefore surfaces as "nothing there", not as a broken panel, so the
+ * sheet treats a 404 as the row already being gone.
+ *
+ * Same policy as the write: CanRateOthers for someone else, otherwise yourself
+ * (meals.Policy in apps/api/internal/meals/handler.go).
+ */
+export function useDeleteFeedback(mealId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ personId }: { personId: string }) =>
+      apiFetch<void>(`/api/v1/meals/${encodeURIComponent(mealId)}/feedback/${encodeURIComponent(personId)}`, {
+        method: "DELETE",
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: mealKeys.all });
+    },
+    onError: (err) => {
+      // Already gone (another device removed it): refetch so the sheet agrees
+      // with the server instead of leaving a row that no longer exists.
+      if ((err as { status?: number })?.status === 404) {
+        queryClient.invalidateQueries({ queryKey: mealKeys.all });
+      }
     },
   });
 }
