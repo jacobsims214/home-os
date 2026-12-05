@@ -54,6 +54,24 @@ const BILLS = [
   },
 ];
 
+/**
+ * The bill_payments ledger (090) for GET /bills/{id}/payments, newest first —
+ * the order the API returns. Two payments on the water bill: a recorded one
+ * that clears at a different amount than the bill asks ($341 vs $314 is 090's
+ * own example, this is the same shape), and a reconstructed one that 090's
+ * backfill inferred from a single paid_date.
+ */
+const PAYMENTS = [
+  {
+    id: "p-2", amount: "190.00", paid_on: "2026-11-19", paid_for_due_date: "2026-11-20",
+    method: null, note: null, is_reconstructed: false, created_at: "2026-11-19T14:02:00Z",
+  },
+  {
+    id: "p-1", amount: null, paid_on: "2026-08-19", paid_for_due_date: "2026-08-20",
+    method: null, note: null, is_reconstructed: true, created_at: "2026-08-19T09:00:00Z",
+  },
+];
+
 const DUE_SOON = {
   from: "2026-11-18",
   to: "2027-11-18",
@@ -253,6 +271,66 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(result).toContainText("wasn't stored");
       await expect(result).not.toContainText("Marked paid.");
       await snap(page, testInfo, `mark-paid-not-stored-${colorScheme}`, true);
+    });
+
+    test("phone 390: the payment history lists every payment and a wrong one can be removed", async ({ loggedInPage: page }, testInfo) => {
+      onlyOn("phone");
+      await page.setViewportSize({ width: 390, height: 844 });
+      const writes = await stubBillsApi(page, { payments: PAYMENTS });
+      await page.goto("/dashboard/bills/b-water");
+      const main = page.locator("main");
+
+      const history = main.getByTestId("bill-payment-history");
+      await expect(history).toBeVisible();
+      // Every payment, newest first — the thing bills.paid_date could never hold.
+      const rows = history.getByTestId("bill-payment-row");
+      await expect(rows).toHaveCount(2);
+      await expect(rows.nth(0).getByTestId("bill-payment-amount")).toHaveText("$190.00");
+      await expect(rows.nth(0).getByTestId("bill-payment-date")).toContainText("Nov 19");
+      await expect(rows.nth(0).getByTestId("bill-payment-covers")).toContainText("Nov 20, 2026");
+      // The amount is what was PAID, not what the bill asks — and the row says
+      // so rather than silently disagreeing with the bill.
+      await expect(rows.nth(0)).toContainText("Bill is $186.00");
+      // An amount nobody recorded is not $0.00.
+      await expect(rows.nth(1).getByTestId("bill-payment-amount")).toHaveText("Amount not recorded");
+      // A row 090's backfill inferred is labelled, not passed off as a record.
+      await expect(rows.nth(1).getByTestId("bill-payment-reconstructed")).toContainText("Rebuilt from the saved paid date");
+      await expectNoHorizontalOverflow(page);
+      await snap(page, testInfo, `bill-payment-history-${colorScheme}`, true);
+
+      // Removing one asks first, and the confirm says what it does NOT change.
+      await rows.nth(0).getByTestId("bill-payment-delete").click();
+      const confirm = page.getByRole("dialog", { name: "Remove this payment?" });
+      await expect(confirm).toBeVisible();
+      await expect(confirm).toContainText("$190.00");
+      await expect(confirm).toContainText("last payment");
+      await snap(page, testInfo, `bill-payment-remove-${colorScheme}`);
+      await confirm.getByRole("button", { name: "Remove" }).click();
+      await expect.poll(() => writes.filter((w) => w.method === "DELETE").length).toBe(1);
+      expect(writes.at(-1)!.url).toContain("/bills/b-water/payments/p-2");
+    });
+
+    test("phone 390: a viewer reads the payment history but cannot remove one", async ({ loggedInPage: page }) => {
+      onlyOn("phone");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await stubBillsApi(page, { role: "viewer", payments: PAYMENTS });
+      await page.goto("/dashboard/bills/b-water");
+      const main = page.locator("main");
+      await expect(main.getByTestId("bill-payment-row")).toHaveCount(2);
+      await expect(main.getByTestId("bill-payment-delete")).toHaveCount(0);
+    });
+
+    test("phone 390: a payment history that fails to load never reads as empty", async ({ loggedInPage: page }) => {
+      onlyOn("phone");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await stubBillsApi(page);
+      await page.route("**/bff/bills/*/payments*", (route) =>
+        route.fulfill({ status: 500, json: { error: { code: "INTERNAL", message: "boom" } } }),
+      );
+      await page.goto("/dashboard/bills/b-water");
+      const main = page.locator("main");
+      await expect(main.getByTestId("bill-payment-history-error")).toBeVisible();
+      await expect(main.getByTestId("bill-payment-history-empty")).toHaveCount(0);
     });
 
     test("phone 390: housesitter and vendor get no money at all", async ({ loggedInPage: page }, testInfo: TestInfo) => {
