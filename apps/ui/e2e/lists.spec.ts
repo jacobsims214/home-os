@@ -203,6 +203,14 @@ async function wire(page: Page, backend: FakeBackend, role = "owner") {
       Object.assign(list, req.postDataJSON() as object);
       return route.fulfill({ json: { data: list } });
     }
+    if (req.method() === "DELETE") {
+      backend.writes.push(`DELETE /lists/${id}`);
+      backend.lists.splice(backend.lists.indexOf(list), 1);
+      backend.items[id] = [];
+      // The API answers 204 with no body (handler.go Delete), and the client
+      // parses it as `void`, so an empty 204 is the exact contract.
+      return route.fulfill({ status: 204 });
+    }
     return route.fulfill({ json: { data: { ...list, items: backend.items[id] ?? [] } } });
   });
 
@@ -791,6 +799,42 @@ test.describe("lists index", () => {
     await expect(page.getByText(/Archived\./)).toBeVisible();
     await expect(checkBox(page, "i3")).toBeDisabled();
     await expect(page.getByRole("button", { name: "Unarchive" })).toBeVisible();
+
+    // An archived list is not a dead end: it can still be unarchived...
+    await page.getByRole("button", { name: "Unarchive" }).click();
+    await expect(page.getByText(/Archived\./)).toHaveCount(0);
+    expect(backend.writes).toContain(`POST /lists/${LIST_ID}/unarchive`);
+  });
+
+  test("a list is deleted only through a confirmation, then lands on the index", async ({ loggedInPage: page }) => {
+    const backend = newBackend();
+    await wire(page, backend);
+    await page.goto(`/dashboard/lists/${LIST_ID}`);
+
+    // Delete lives one level down, behind the actions menu.
+    await page.getByRole("button", { name: "List actions" }).click();
+    await page.getByRole("button", { name: /Delete list/ }).click();
+
+    // Nothing is gone yet: the confirmation names the list and its item count,
+    // and Cancel really cancels.
+    const confirm = page.getByRole("dialog", { name: "Delete this list?" });
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toContainText("Weekly shop");
+    await expect(confirm).toContainText("5 items");
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toHaveCount(0);
+    expect(backend.writes).not.toContain(`DELETE /lists/${LIST_ID}`);
+    expect(backend.lists.map((l) => l.id)).toContain(LIST_ID);
+
+    // Confirming deletes it and leaves for the index, where the card is gone.
+    await page.getByRole("button", { name: "List actions" }).click();
+    await page.getByRole("button", { name: /Delete list/ }).click();
+    await page.getByTestId("list-delete-confirm").click();
+
+    await expect(page).toHaveURL(/\/dashboard\/lists(\?.*)?$/);
+    expect(backend.writes).toContain(`DELETE /lists/${LIST_ID}`);
+    expect(backend.lists.map((l) => l.id)).not.toContain(LIST_ID);
+    await expect(page.locator(`[data-list-card="${LIST_ID}"]`)).toHaveCount(0);
   });
 
   for (const width of [375, 390]) {
