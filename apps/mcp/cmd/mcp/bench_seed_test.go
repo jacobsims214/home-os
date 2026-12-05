@@ -35,7 +35,7 @@ func seedBusyFamily(t testing.TB, pool *pgxpool.Pool, hh, owner uuid.UUID, dispo
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// $1 household, $2 owner user; %[1]d is the disposable count.
+	// $1 household, $2 owner user; @disposable@ is the disposable count.
 	stmts := []string{
 		`UPDATE households SET timezone = 'America/Chicago' WHERE id = $1`,
 
@@ -209,11 +209,14 @@ func seedBusyFamily(t testing.TB, pool *pgxpool.Pool, hh, owner uuid.UUID, dispo
 		       CASE WHEN g % 4 = 0 THEN (SELECT id FROM people WHERE household_id = $1 ORDER BY display_name OFFSET g % 6 LIMIT 1) END, $2
 		  FROM nb`,
 
-		// Notifications: a third unread.
+		// Notifications: a third unread, and enough of them that a
+		// confirmation pass after an over-budget one never runs out of
+		// unread rows (notification_mark_read consumes one per call, and the
+		// bench fails rather than silently re-reading a marked one).
 		`INSERT INTO notifications (household_id, user_id, type, title, body, read_at, created_at)
 		 SELECT $1, CASE WHEN g % 2 = 0 THEN $2::uuid END, 'bill_due', 'Reminder ' || g, 'Something needs attention ' || g,
 		        CASE WHEN g % 3 <> 0 THEN now() - g * interval '1 hour' END, now() - g * interval '3 hours'
-		   FROM generate_series(1, 300) g`,
+		   FROM generate_series(1, greatest(300, @disposable@ * 3 + 30)) g`,
 
 		// Lists, recipes, guides for search_all.
 		`INSERT INTO lists (household_id, name, kind, entity_type, entity_id, is_template, archived)
@@ -238,59 +241,72 @@ func seedBusyFamily(t testing.TB, pool *pgxpool.Pool, hh, owner uuid.UUID, dispo
 		`INSERT INTO guides (household_id, title, summary, body, tags)
 		 SELECT $1, 'How to ' || g, 'Guide ' || g, repeat('Step. ', 20), ARRAY['howto'] FROM generate_series(1, 20) g`,
 
+		// The family's knowledge base (#5502): a shelf of how-tos, plus the one
+		// doc kb_get reads and kb_search finds. kb_search runs without a
+		// Typesense here, so it answers from the word fallback and needs every
+		// word of its query to appear in this body.
+		`INSERT INTO kb_docs (household_id, path, title, body, tags, created_by, updated_by)
+		 SELECT $1, 'how-to/routine-' || g, 'Routine ' || g,
+		        repeat('Look after the house. ', 12 + g % 40), ARRAY['howto'], $2, $2
+		   FROM generate_series(1, 200) g`,
+		`INSERT INTO kb_docs (household_id, path, title, body, tags, created_by, updated_by)
+		 VALUES ($1, 'how-to/bench-vet', 'Bench furnace reset',
+		         'If the furnace stops working in winter, reset it at the breaker and call the bench plumber.',
+		         ARRAY['bench', 'heating'], $2, $2)`,
+
 		// Activity log.
 		`INSERT INTO activity_log (household_id, entity_type, entity_id, action, summary, created_at)
 		 SELECT $1, 'bill', $1, 'update', 'Changed bill ' || g, now() - g * interval '2 hours' FROM generate_series(1, 1000) g`,
 
 		// Disposable rows for the *_delete tools.
-		`INSERT INTO assets (household_id, name, category) SELECT $1, '` + benchDisposablePrefix + ` asset ' || g, 'other' FROM generate_series(1, %[1]d) g`,
-		`INSERT INTO bills (household_id, name, amount, due_day) SELECT $1, '` + benchDisposablePrefix + ` bill ' || g, 1, 1 FROM generate_series(1, %[1]d) g`,
-		`INSERT INTO loans (household_id, name, original_amount, remaining_balance) SELECT $1, '` + benchDisposablePrefix + ` loan ' || g, 1, 1 FROM generate_series(1, %[1]d) g`,
-		`INSERT INTO maintenance_tasks (household_id, name, due_date) SELECT $1, '` + benchDisposablePrefix + ` task ' || g, current_date + 400 FROM generate_series(1, %[1]d) g`,
-		`INSERT INTO notes (household_id, entity_type, entity_id, title, body) SELECT $1, 'household', $1, '` + benchDisposablePrefix + ` note ' || g, 'x' FROM generate_series(1, %[1]d) g`,
+		`INSERT INTO assets (household_id, name, category) SELECT $1, '` + benchDisposablePrefix + ` asset ' || g, 'other' FROM generate_series(1, @disposable@) g`,
+		`INSERT INTO bills (household_id, name, amount, due_day) SELECT $1, '` + benchDisposablePrefix + ` bill ' || g, 1, 1 FROM generate_series(1, @disposable@) g`,
+		`INSERT INTO loans (household_id, name, original_amount, remaining_balance) SELECT $1, '` + benchDisposablePrefix + ` loan ' || g, 1, 1 FROM generate_series(1, @disposable@) g`,
+		`INSERT INTO maintenance_tasks (household_id, name, due_date) SELECT $1, '` + benchDisposablePrefix + ` task ' || g, current_date + 400 FROM generate_series(1, @disposable@) g`,
+		`INSERT INTO notes (household_id, entity_type, entity_id, title, body) SELECT $1, 'household', $1, '` + benchDisposablePrefix + ` note ' || g, 'x' FROM generate_series(1, @disposable@) g`,
 		// Pets with nothing attached, for pet_delete.
-		`INSERT INTO pets (household_id, name, species) SELECT $1, '` + benchDisposablePrefix + ` pet ' || g, 'fish' FROM generate_series(1, %[1]d) g`,
+		`INSERT INTO pets (household_id, name, species) SELECT $1, '` + benchDisposablePrefix + ` pet ' || g, 'fish' FROM generate_series(1, @disposable@) g`,
 		// Contacts with nothing attached, for contact_delete.
-		`INSERT INTO vendors (household_id, name, trades) SELECT $1, '` + benchDisposablePrefix + ` contact ' || g, ARRAY['handyman'] FROM generate_series(1, %[1]d) g`,
+		`INSERT INTO vendors (household_id, name, trades) SELECT $1, '` + benchDisposablePrefix + ` contact ' || g, ARRAY['handyman'] FROM generate_series(1, @disposable@) g`,
 		// Guides with nothing attached, for guide_delete.
-		`INSERT INTO guides (household_id, title, body) SELECT $1, '` + benchDisposablePrefix + ` guide ' || g, 'x' FROM generate_series(1, %[1]d) g`,
+		`INSERT INTO guides (household_id, title, body) SELECT $1, '` + benchDisposablePrefix + ` guide ' || g, 'x' FROM generate_series(1, @disposable@) g`,
 		// Documents with nothing linked, for document_delete (named zz- so
 		// the Document fixture, the first file by name, stays a scan).
 		`WITH b AS (
-			INSERT INTO file_blobs (data, size) SELECT convert_to('disposable ' || g, 'UTF8'), 12 FROM generate_series(1, %[1]d) g RETURNING id
+			INSERT INTO file_blobs (data, size) SELECT convert_to('disposable ' || g, 'UTF8'), 12 FROM generate_series(1, @disposable@) g RETURNING id
 		), nb AS (SELECT id, (row_number() OVER ())::int AS g FROM b)
 		INSERT INTO files (household_id, blob_id, name, content_type, size, entity_type, entity_id, extracted_text, ocr_status, title)
 		SELECT $1, nb.id, 'zz-disposable-' || g || '.txt', 'text/plain', 12, 'household', $1, 'disposable ' || g, 'done',
 		       '` + benchDisposablePrefix + ` doc ' || g FROM nb`,
 		// Recipes with nothing attached, for recipe_delete.
-		`INSERT INTO recipes (household_id, title, ingredients) SELECT $1, '` + benchDisposablePrefix + ` recipe ' || g, '[{"name":"water"}]'::jsonb FROM generate_series(1, %[1]d) g`,
+		`INSERT INTO recipes (household_id, title, ingredients) SELECT $1, '` + benchDisposablePrefix + ` recipe ' || g, '[{"name":"water"}]'::jsonb FROM generate_series(1, @disposable@) g`,
 		// Vehicles with nothing attached, for vehicle_delete.
-		`INSERT INTO vehicles (household_id, make, model) SELECT $1, 'Junker', '` + benchDisposablePrefix + ` car ' || g FROM generate_series(1, %[1]d) g`,
+		`INSERT INTO vehicles (household_id, make, model) SELECT $1, 'Junker', '` + benchDisposablePrefix + ` car ' || g FROM generate_series(1, @disposable@) g`,
 		// People without a login and with nothing attached, for person_delete.
-		`INSERT INTO people (household_id, display_name, relationship) SELECT $1, '` + benchDisposablePrefix + ` person ' || g, 'other' FROM generate_series(1, %[1]d) g`,
+		`INSERT INTO people (household_id, display_name, relationship) SELECT $1, '` + benchDisposablePrefix + ` person ' || g, 'other' FROM generate_series(1, @disposable@) g`,
 		// Properties with nothing attached, for property_delete, and empty
 		// rooms in a spare property, for room_delete.
-		`INSERT INTO properties (household_id, name) SELECT $1, '` + benchDisposablePrefix + ` property ' || g FROM generate_series(1, %[1]d) g`,
+		`INSERT INTO properties (household_id, name) SELECT $1, '` + benchDisposablePrefix + ` property ' || g FROM generate_series(1, @disposable@) g`,
 		`INSERT INTO properties (household_id, name) VALUES ($1, 'Spare rooms')`,
 		`INSERT INTO rooms (property_id, household_id, name)
 		 SELECT p.id, $1, '` + benchDisposablePrefix + ` room ' || g
-		   FROM properties p, generate_series(1, %[1]d) g WHERE p.household_id = $1 AND p.name = 'Spare rooms'`,
+		   FROM properties p, generate_series(1, @disposable@) g WHERE p.household_id = $1 AND p.name = 'Spare rooms'`,
 		`INSERT INTO list_items (list_id, household_id, text, position)
 		 SELECT l.id, $1, '` + benchDisposablePrefix + ` list item ' || g, 1000 + g
-		   FROM lists l, generate_series(1, %[1]d) g WHERE l.household_id = $1 AND l.name = 'Grocery'`,
+		   FROM lists l, generate_series(1, @disposable@) g WHERE l.household_id = $1 AND l.name = 'Grocery'`,
 		`INSERT INTO calendar_objects (calendar_id, uid, ical_data, etag, event_type)
 		 SELECT (SELECT id FROM calendars WHERE household_id = $1 AND name = 'Family'), gen_random_uuid()::text,
 		        json_build_object('title', '` + benchDisposablePrefix + ` event ' || g,
 		            'start', to_char((now() + interval '400 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
 		            'end', to_char((now() + interval '400 days 1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'all_day', false)::text,
 		        'etag-0', 'event'
-		   FROM generate_series(1, %[1]d) g`,
+		   FROM generate_series(1, @disposable@) g`,
 	}
 	args := []any{hh, owner}
 	for i, sql := range stmts {
-		if strings.Contains(sql, "%[1]d") {
-			sql = fmt.Sprintf(sql, disposable)
-		}
+		// A plain string replace, not Sprintf: the SQL contains '%' modulo
+		// operators that a format string would eat.
+		sql = strings.ReplaceAll(sql, "@disposable@", strconv.Itoa(disposable))
 		// Pass only the parameters the statement references ($1..$n).
 		n := 0
 		for _, m := range placeholderRE.FindAllStringSubmatch(sql, -1) {
